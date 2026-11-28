@@ -145,7 +145,9 @@ def view(task: Task, h: dict, tz: ZoneInfo, now: float) -> View:
     if task.active or task.state in WAITING:
         v.actions = [Line(float(t), clock(float(t), now, tz), words) for t, _tool, words in reversed(recent) if words]
         v.show_actions = bool(v.actions or v.calls)
-    v.steps = [Line(float(t), clock(float(t), now, tz), words) for t, words in h.get("steps") or []]
+    # In time order: the engine may write a new attempt's first step before the runner records the `/continue`.
+    v.steps = [Line(float(t), clock(float(t), now, tz), words)
+               for t, words in sorted(h.get("steps") or [], key=lambda x: float(x[0]))]
     return v
 
 

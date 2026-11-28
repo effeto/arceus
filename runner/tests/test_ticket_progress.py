@@ -558,7 +558,8 @@ def test_a_continue_keeps_the_new_attempts_early_lines_and_drops_the_old_ones_la
     assert w.store.task("ACME-1").state == "dispatched"
     _title, actions, steps = console_lines(w)
     words = [s.split(" ", 2)[2] for s in steps]
-    assert words[0] == "picked up again" and "the brief reached the agent" in words
+    # The engine wrote its first step before the runner recorded the request: it reads first.
+    assert words[:2] == ["the brief reached the agent", "picked up again"]
     assert "the agent finished a pass; checks started" not in words and "taken" not in words
     assert [a.split(" ", 2)[2] for a in actions] == ["`Read the new form`"]
     clock = begun.astimezone(w.cfg.schedule.tz).strftime("%H:%M")
@@ -603,7 +604,8 @@ def test_a_task_settled_in_the_first_pass_after_a_restart_is_read_before_anythin
     h = w.runner.task_history.get("ACME-1")
     assert h is not None and h["calls"] == 2 and h["closed"]
     words = [s.split(" ", 2)[2] for s in console_lines(w)[2]]
-    assert words[-3:] == ["the brief reached the agent", "the attempt finished", "done"]
+    # The engine's steps in their own order, and the end after them (this test's clock dates "taken" at the first look).
+    assert [x for x in words if x != "taken"][-3:] == ["the brief reached the agent", "the attempt finished", "done"]
 
 
 def test_a_long_transcript_is_read_to_its_end_before_the_attempt_closes(w, monkeypatch):
@@ -669,3 +671,55 @@ def test_an_engine_retry_switches_the_number_start_count_and_actions_together(w)
     title, actions, _steps = console_lines(w)
     assert "(2 tool calls in this attempt)" in title
     assert [a.split(" ", 2)[2] for a in actions] == ["`Run the new tests`", "`Edit the new form`"]
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_the_next_attempt_shows_as_soon_as_its_record_is_read(w, restart):
+    """The engine has recorded its next attempt and nothing of it is written yet, in its journal or its transcript:
+    the story already says that attempt, its start, no calls and no actions, also after a restart."""
+    take(w)
+    watch(w)
+    first, prior = attempt_files(w, 1, DID, w.now)
+    engine_step(first, DID, "deliver", "delivered", w.now)
+    for i in range(3):
+        session_tool(w, 1, f"Edit part {i}", w.now + timedelta(seconds=i))
+    later(w, 6)
+    assert "(3 tool calls in this attempt)" in claim(w)["text"]
+    retry = w.now + timedelta(minutes=1)
+    attempt_files(w, 2, "dispatch-2", retry, prior)
+    if restart:
+        w.restart()
+        watch(w)
+    w.now = retry + timedelta(seconds=10)
+    later(w, 1)
+    clock = retry.astimezone(w.cfg.schedule.tz).strftime("%H:%M")
+    text = claim(w)["text"]
+    title, actions, steps = console_lines(w)
+    assert f"Attempt 2 started {clock}." in text and "**Latest agent actions**" not in text
+    assert actions == [] and "tool calls" not in title and steps[-1] == f"- {clock} attempt 2 started"
+    h = w.runner.task_history.get("ACME-1")
+    assert (h["attempt"], h["calls"], h["recent"]) == (2, 0, [])
+
+
+def test_steps_read_in_time_order_when_the_engine_was_quicker_than_the_runner(w):
+    """Bulava's first step of the new attempt is a minute older than the runner's record of the /continue."""
+    take(w)
+    watch(w)
+    old, prior = attempt_files(w, 1, DID, w.now)
+    engine_step(old, DID, "deliver", "delivered", w.now)
+    later(w, 1)
+    w.settle("ACME-1", "failed", review="needs-user", state_reason="needs-user")
+    w.tick()
+    later(w, 1)
+    w.yt.clock = w.store.task("ACME-1").failed_at_ms + 1000
+    w.yt.comment("2-1", "j.doe", "/continue")
+    begun = w.now - timedelta(minutes=1, seconds=30)
+    new, _ = attempt_files(w, 2, "dispatch-2", begun, prior)
+    engine_step(new, "dispatch-2", "deliver", "delivered", begun + timedelta(seconds=5))
+    w.tick()
+    w.tick()
+    later(w, 1)
+    _title, _actions, steps = console_lines(w)
+    times = [w_.split(" ")[1] for w_ in steps]
+    assert times == sorted(times) and "picked up again" in " ".join(steps)
+    assert section(again(w)["text"], "**Steps:**") == steps

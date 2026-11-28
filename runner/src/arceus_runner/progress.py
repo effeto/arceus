@@ -211,6 +211,8 @@ class ProgressWatcher:
                                  started=_when(last.get("started_at")) or 0.0)
             self._restore(fresh)
             self.tasks[p.task_id] = p = fresh
+            if self.on_activity:  # the attempt is known before it wrote anything: its number, start and no calls yet
+                self.on_activity(p)
         instance = Path(last.get("instance") or "")
         if last.get("instance") and instance.is_dir():
             p.instance = instance
