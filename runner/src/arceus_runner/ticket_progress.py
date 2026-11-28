@@ -6,6 +6,9 @@ the runner edits in place while the task runs: what happens now, when the attemp
 actions, the steps so far (the brief delivered, the build, Codex's review and its verdict, a question asked), and the
 merge requests once they are open. One comment per attempt, never a new one per step.
 
+The story itself is the runner's (task_history.py): the console's Progress card shows the same lines with the same
+times, and it is kept whether or not this section is written. Here only the comment is chosen and edited.
+
 The first attempt writes in the `claim` comment (delivery.claim_on_ticket). A `/continue` writes in the runner's own
 "picking this up again" comment, which is the newest on the ticket: left in the claim comment, a third attempt's progress would go on
 a whole discussion above where people are reading, where nobody looks for it. When
@@ -19,11 +22,11 @@ the section moves on, the comment it leaves is put back as the runner first post
 The bot's edits are not silent (the tracker may tell the ticket's watchers), so routine activity is held to the
 interval and an unchanged text is never written again.
 
-What it reads: runner.db (the task, its merge requests), the claim comment once, and the progress watcher
-(progress.py), which tells each new engine step and keeps the agent's latest actions. The agent's actions are the
-watcher's safe words (its own one-line descriptions of commands, paths in the workspace), redacted like the
-events and shown as code, so nothing in them can mention anyone or render as markup. What it keeps: one runner_state
-value, `ticket_progress`, per task followed: the comment, the text it took over, the steps, what was last written.
+What it reads: runner.db (the task, its merge requests, its history), and the comment that started the attempt. The
+agent's actions are the watcher's safe words (its own one-line descriptions of commands, paths in the workspace),
+redacted when they were kept and shown as code, so nothing in them can mention anyone or render as markup. What it
+keeps: one runner_state value, `ticket_progress`, per task followed: the comment, the text it took over, what was last
+written.
 
 A task is followed from the moment it runs (claimed, dispatched, publishing) until the comment has said how it ended;
 a `/continue` later follows it again, in that attempt's own comment. A tracker without edit_comment, or `tracker.progress_comment: false`, leaves the
@@ -39,45 +42,19 @@ import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 
+from arceus_runner import task_history
 from arceus_runner.db import ACTIVE_STATES, Task
 from arceus_runner.http import NotFound, ServiceError
-from arceus_runner.progress import RECENT
+from arceus_runner.task_history import ENDED
 
 STATE_KEY = "ticket_progress"
 MARKER = "[arceus:claim]"
 STARTS = ("[arceus:claim]", "[arceus:continue:")
 HEAD = "**Progress**"
 SEPARATOR = "\n\n---\n" + HEAD
-WAITING = ("needs_input", "code_review", "security_hold")
-ENDED = ("failed", "done", "stopped")
 FORGET_AFTER = 30 * 86400
-STEPS_KEPT = 14
-TARGET_LIMIT = 110
-
-STEP_WORDS = {
-    ("deliver", "delivered"): "the brief reached the agent",
-    ("gate", "running"): "the agent finished a pass; checks started",
-    ("gate.verify", "done"): "build and checks passed",
-    ("gate.verify", "failed"): "build or checks failed; the agent fixes them",
-    ("gate.check", "done"): "independent code and security checks: nothing to send back",
-    ("gate.check", "findings"): "independent checks found problems; sent back to the agent",
-    ("gate.check", "skipped"): "independent checks skipped: the build is red",
-    ("gate.review", "retrying"): "Codex review: sent back for rework",
-    ("gate.review", "verified"): "Codex review: accepted",
-    ("run", "needs-user"): "the agent asked a question",
-    ("run", "passed"): "the attempt finished",
-}
-STATE_WORDS = {
-    "claimed": "taken",
-    "dispatched": "the agent started",
-    "publishing": "opening merge requests",
-    "needs_input": "waiting for an answer on this ticket",
-    "code_review": "merge requests opened for review",
-    "security_hold": "waiting for a security review",
-    "failed": "failed",
-    "done": "done",
-    "stopped": "stopped",
-}
+# What an older runner kept in a followed entry: the history, now task_history's.
+HISTORY_FIELDS = ("since", "continues", "steps", "attempt", "step", "state", "recent", "calls")
 
 
 def _now_words(task: Task, step: tuple[str, str] | None, working: bool = False) -> str:
@@ -121,14 +98,6 @@ def _now_words(task: Task, step: tuple[str, str] | None, working: bool = False) 
     }.get(task.state, f"{task.state}.")
 
 
-def _epoch(iso: str | None) -> float:
-    """The attempt's start as epoch seconds; 0 when unknown."""
-    try:
-        return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp() if iso else 0.0
-    except ValueError:
-        return 0.0
-
-
 def _start_marker(text: str) -> str | None:
     """The marker of a runner comment that starts an attempt, or None."""
     m = re.search(r"\[arceus:(?:claim|continue:[^\]\s]+)\]", text or "")
@@ -136,29 +105,47 @@ def _start_marker(text: str) -> str | None:
 
 
 def _code(text: str) -> str:
-    """Words from the agent's session as inline code: no mention, link or markup can come of them."""
-    text = " ".join(text.replace("`", "'").split())
-    if len(text) > TARGET_LIMIT:
-        text = text[:TARGET_LIMIT] + "…"
+    """An action, kept as task_history.action_text gives it, as inline code."""
     return f"`{text}`" if text else ""
 
 
 class TicketProgress:
-    def __init__(self, delivery, watcher, now: Callable[[], datetime] = lambda: datetime.now(UTC)):
+    def __init__(self, delivery, history: task_history.TaskHistory,
+                 now: Callable[[], datetime] = lambda: datetime.now(UTC)):
         self.d = delivery
         self.cfg = delivery.cfg
         self.store = delivery.store
         self.events = delivery.events
         self.tracker = delivery.tracker
-        self.watcher = watcher
+        self.history = history
         self.now = now
         self.every = self.cfg.schedule.progress_comment_every.total_seconds()
         self.followed: dict[str, dict] = {}
-        self.early: dict[str, list[tuple]] = {}
         saved = self.store.state(STATE_KEY)
         if saved and isinstance(saved[0], dict):
             self.followed = saved[0]
-        watcher.on_step = self.step
+        self._take_over_histories()
+
+    def _take_over_histories(self) -> None:
+        """An older runner kept each attempt's story inside the comment's entry: it moves to task_history once."""
+        moved = False
+        for task_id, entry in self.followed.items():
+            if not isinstance(entry, dict) or not any(k in entry for k in ("steps", "recent")):
+                continue
+            if self.history.get(task_id) is None and not entry.get("gone"):
+                h = {k: entry[k] for k in HISTORY_FIELDS if k in entry}
+                h["continues"] = int(h.get("continues") or self.store.count_actions(f"{task_id}:comment:continue:"))
+                h["recent"] = [[t, tool, task_history.action_text(self.events.redact(str(target)))]
+                               for t, tool, target in h.get("recent") or []]
+                h["closed"] = bool(entry.get("closed"))
+                self.history.put(task_id, h)
+            entry["written_state"] = entry.get("state")
+            for k in (*HISTORY_FIELDS, "calls_seen", "calls_attempt"):
+                if k not in ("continues", "since"):
+                    entry.pop(k, None)
+            moved = True
+        if moved:
+            self._save()
 
     @property
     def enabled(self) -> bool:
@@ -166,48 +153,6 @@ class TicketProgress:
 
     def _save(self) -> None:
         self.store.set_state(STATE_KEY, self.followed)
-
-
-    def step(self, task_id: str, attempt: int, stage: str, state: str, ms: int, note: str) -> None:
-        """A new engine step of a running task (progress.ProgressWatcher.on_step). Never raises: it is called from
-        inside the watcher's look."""
-        try:
-            entry = self.followed.get(task_id)
-            if entry is None:
-                early = self.early.setdefault(task_id, [])
-                early.append((attempt, stage, state, ms, note))
-                del early[:-STEPS_KEPT]
-                return
-            self._step(entry, attempt, stage, state, ms, note)
-            self._save()
-        except Exception as e:
-            self.events.emit("progress_comment_failed", task_id=task_id, error=f"{type(e).__name__}: {e}")
-
-    def _step(self, entry: dict, attempt: int, stage: str, state: str, ms: int, note: str) -> None:
-        if entry.get("gone"):
-            return
-        entry["step"] = [stage, state]
-        words = STEP_WORDS.get((stage, state))
-        if state in ("waiting", "parked"):
-            words = "paused for the usage limit"
-        if words and stage == "gate.review" and state == "retrying":
-            n = note.rsplit(" ", 1)[-1] if note else ""
-            words += f" ({n} remarks)" if n.isdigit() else ""
-        if words:
-            self._note(entry, (ms / 1000) if ms else self.now().timestamp(), words, attempt)
-
-    def _note(self, entry: dict, when: float, words: str, attempt: int = 0) -> None:
-        steps = entry.setdefault("steps", [])
-        if attempt and attempt != entry.get("attempt"):
-            if entry.get("attempt"):
-                steps.append([when, f"attempt {attempt} started"])
-            entry["attempt"] = attempt
-        if steps and steps[-1][1] == words:
-            return
-        steps.append([when, words])
-        if len(steps) > STEPS_KEPT:
-            del steps[1:len(steps) - STEPS_KEPT + 1]
-
 
     def tick(self) -> None:
         if not self.enabled:
@@ -232,7 +177,6 @@ class TicketProgress:
                 self._problem(task, str(e))
             except Exception as e:
                 self._problem(task, f"{type(e).__name__}: {e}")
-        self.early = {k: v for k, v in self.early.items() if k in running}
 
     def _problem(self, task: Task, reason: str) -> None:
         entry = self.followed.get(task.task_id)
@@ -242,8 +186,9 @@ class TicketProgress:
             self.events.emit("progress_comment_failed", task_id=task.task_id, reason=reason)
 
     def _look(self, task: Task) -> None:
+        h = self.history.current(task)
         entry = self.followed.get(task.task_id)
-        continues = self.store.count_actions(f"{task.task_id}:comment:continue:")
+        continues = int(h.get("continues") or 0)
         if entry is None or (entry.get("closed") and task.active) or entry.get("continues") != continues:
             entry = self._follow(task, entry, continues)
             if entry is None:
@@ -256,30 +201,14 @@ class TicketProgress:
         if entry.get("gone"):
             return
         now = self.now().timestamp()
-        if task.state != entry.get("state"):
-            back = task.state in ACTIVE_STATES and entry.get("state") in (*WAITING, *ENDED)
-            self._note(entry, now, "back at work" if back else STATE_WORDS.get(task.state, task.state))
-        p = self.watcher.tasks.get(task.task_id) if task.state == "dispatched" else None
-        if p is not None:
-            if p.attempt and not entry.get("attempt"):
-                entry["attempt"] = p.attempt
-            if p.attempt != entry.get("calls_attempt"):
-                entry.update(calls_attempt=p.attempt, calls=0, calls_seen=0)
-            seen = int(entry.get("calls_seen") or 0)
-            entry["calls"] = int(entry.get("calls") or 0) + (p.calls - seen if p.calls >= seen else p.calls)
-            entry["calls_seen"] = p.calls
-            if p.recent:
-                new = [[t, tool, target] for t, tool, target in p.recent]
-                kept = [r for r in entry.get("recent") or [] if r not in new and r[0] <= new[0][0]]
-                entry["recent"] = (kept + new)[-RECENT:]
-            if p.step:
-                entry["step"] = [p.step.stage, p.step.state]
-        body = self.render(task, entry)
+        body = self.render(task, h)
         digest = hashlib.sha256(body.encode()).hexdigest()[:16]
         if digest == entry.get("digest"):
-            entry["state"] = task.state
+            if entry.get("written_state") != task.state:
+                entry["written_state"] = task.state
+                self._save()
             return
-        moved = task.state != entry.get("state") or entry.get("step") != entry.get("written_step")
+        moved = task.state != entry.get("written_state") or h.get("step") != entry.get("written_step")
         if not moved and now - float(entry.get("edited") or 0) < self.every:
             return
         text = self.compose(entry, body, now)
@@ -290,12 +219,12 @@ class TicketProgress:
             self._save()
             self.events.emit("progress_comment_gone", task_id=task.task_id, comment=entry["comment"])
             return
-        entry.update(digest=digest, edited=now, state=task.state, written_step=entry.get("step"), problem=None)
+        entry.update(digest=digest, edited=now, written_state=task.state, written_step=h.get("step"), problem=None)
         if task.state in ENDED:
             entry["closed"] = True
         self._save()
         self.events.emit("progress_comment_updated", task_id=task.task_id, state=task.state,
-                         step="/".join(entry.get("step") or []) or None)
+                         step="/".join(h.get("step") or []) or None)
 
     def _follow(self, task: Task, entry: dict | None, continues: int) -> dict | None:
         """Follow a task in the newest comment that started one of its attempts: the claim, or the runner's comment
@@ -323,18 +252,9 @@ class TicketProgress:
         if entry and not entry.get("gone") and entry.get("comment") == c.id:
             entry.update(base=base, marker=marker, closed=False, continues=continues)
         else:
-            since = (c.created / 1000) if c.created else self.now().timestamp()
-            new = {"comment": c.id, "marker": marker, "base": base, "since": since, "steps": [],
+            new = {"comment": c.id, "marker": marker, "base": base, "since": self.now().timestamp(),
                    "continues": continues}
-            self._note(new, since, STATE_WORDS["claimed"] if marker == MARKER else "picked up again")
             if entry and not entry.get("gone") and entry.get("comment"):
-                for t, words in entry.get("steps") or []:
-                    if float(t) >= since and words != "back at work":
-                        self._note(new, float(t), words)
-                for k in ("step", "attempt", "calls", "calls_seen", "calls_attempt"):
-                    if k in entry:
-                        new[k] = entry[k]
-                new["recent"] = [r for r in entry.get("recent") or [] if float(r[0]) >= since]
                 old = next((x for x in comments if x.id == entry["comment"]), None)
                 if old is not None and SEPARATOR in (old.text or ""):
                     leftover = {"comment": old.id, "text": old.text.split(SEPARATOR, 1)[0].rstrip() + "\n\n" +
@@ -342,8 +262,6 @@ class TicketProgress:
                     if not self._restore(task, leftover):
                         new["leftover"] = leftover
             entry = new
-        for step in self.early.pop(task.task_id, []):
-            self._step(entry, *step)
         self.followed[task.task_id] = entry
         self._save()
         return entry
@@ -360,36 +278,20 @@ class TicketProgress:
             return False
         return True
 
-
     def _clock(self, epoch: float) -> str:
         return datetime.fromtimestamp(epoch, UTC).astimezone(self.cfg.schedule.tz).strftime("%H:%M")
 
-    def _day_clock(self, epoch: float, now: float) -> str:
-        when = datetime.fromtimestamp(epoch, UTC).astimezone(self.cfg.schedule.tz)
-        today = datetime.fromtimestamp(now, UTC).astimezone(self.cfg.schedule.tz).date()
-        return when.strftime("%H:%M") if when.date() == today else when.strftime("%b %d %H:%M")
-
-    def render(self, task: Task, entry: dict) -> str:
-        """Everything the section says except the time it was written: what decides whether to edit."""
-        now = self.now().timestamp()
-        step = tuple(entry["step"]) if entry.get("step") else None
-        working = int(entry.get("calls") or 0) > 0 or any(float(r[0]) >= _epoch(task.attempt_started)
-                                                          for r in entry.get("recent") or [])
-        started = self._day_clock(float(entry.get("since") or now), now)
-        n = int(entry.get("attempt") or 0)
-        lines = [f"**Now:** {_now_words(task, step, working)}", "",
-                 f"Attempt {n} started {started}." if n > 1 else f"Started {started}."]
-        recent = entry.get("recent") or []
-        if recent and (task.active or task.state in WAITING):
-            calls = int(entry.get("calls") or 0)
-            lines += ["", "**Latest agent actions**" + (f" ({calls} tool call{'s' if calls != 1 else ''} in this attempt):" if calls else ":")]
-            for t, _tool, target in reversed(recent):
-                shown = _code(self.events.redact(str(target)))
-                if shown:
-                    lines.append(f"- {self._clock(float(t))} {shown}")
-        if entry.get("steps"):
-            lines += ["", "**Steps:**"]
-            lines += [f"- {self._day_clock(float(t), now)} {words}" for t, words in entry["steps"]]
+    def render(self, task: Task, h: dict) -> str:
+        """Everything the section says except the time it was written: what decides whether to edit. The lines are
+        task_history.view's, the console's Progress card's too."""
+        v = task_history.view(task, h, self.cfg.schedule.tz, self.now().timestamp())
+        step = tuple(h["step"]) if h.get("step") else None
+        lines = [f"**Now:** {_now_words(task, step, v.working)}", "", v.started_words]
+        if v.show_actions:
+            lines += ["", f"**{task_history.ACTIONS_TITLE}**{v.calls_words}:"]
+            lines += [f"- {a.clock} {_code(a.words)}" for a in v.actions] or [task_history.UNDESCRIBED]
+        if v.steps:
+            lines += ["", "**Steps:**"] + [f"- {s.clock} {s.words}" for s in v.steps]
         mrs = sorted(m.url for m in self.store.task_mrs(task.task_id))
         if mrs:
             lines += ["", "**MRs:**"] + [f"- {u}" for u in mrs]

@@ -14,6 +14,7 @@ import pytest
 from arceus_runner.progress import task_key
 from arceus_runner.ticket_progress import MARKER, _now_words
 
+from .conftest import GL_TOKEN
 from .test_delivery import World, no_real_tools, take  # noqa: F401  (fixture)
 
 DID = "dispatch-1"
@@ -95,7 +96,7 @@ def test_steps_and_the_agents_actions_reach_the_ticket(w):
     assert "the brief reached the agent" in text
     assert "**Now:** The agent is working on the change." in text
     assert "`Read the router of @j.doe's 'app'`" in text and "secret stuff" not in text
-    assert "(1 tool call in this attempt)" in text
+    assert "(2 tool calls in this attempt)" in text  # the call before the first look counts too
 
     tool(w, instance, "Edit the inspection list")
     later(w, 1)
@@ -197,11 +198,11 @@ def test_steps_told_before_the_comment_is_read_are_kept(w):
     take(w)
     tp = w.runner.ticket_progress
     del tp.followed["ACME-1"]
-    tp.step("ACME-1", 1, "deliver", "delivered", 1_792_479_660_000, "")
-    tp.step("ACME-1.review-1", 1, "gate", "running", 1_792_479_660_000, "")
+    w.runner.task_history.step("ACME-1", 1, "deliver", "delivered", 1_792_479_660_000, "")
+    w.runner.task_history.step("ACME-1.review-1", 1, "gate", "running", 1_792_479_660_000, "")
     later(w, 1)
     assert "the brief reached the agent" in claim(w)["text"]
-    assert tp.early == {}
+    assert w.runner.task_history.get("ACME-1.review-1") is None
 
 
 def test_a_restart_keeps_the_agents_latest_actions(w):
@@ -212,15 +213,16 @@ def test_a_restart_keeps_the_agents_latest_actions(w):
     later(w, 1)
     tool(w, instance, "Read the inspection list")
     later(w, 6)
-    assert "(1 tool call in this attempt)" in claim(w)["text"]
+    assert "(2 tool calls in this attempt)" in claim(w)["text"]
     w.restart()
     watch(w)
+    tool(w, instance, "Edit the inspection list")  # while the runner was down: counted once, after the restart
     later(w, 1)
-    tool(w, instance, "Edit the inspection list")
+    tool(w, instance, "Run the tests")
     later(w, 6)
     text = claim(w)["text"]
-    assert "`Read the inspection list`" in text and "`Edit the inspection list`" in text
-    assert "(2 tool calls in this attempt)" in text
+    assert "`Read the inspection list`" in text and "`Edit the inspection list`" in text and "`Run the tests`" in text
+    assert "(4 tool calls in this attempt)" in text
 
 
 def resumed(w: World) -> None:
@@ -274,7 +276,7 @@ def test_an_older_runners_entry_moves_to_the_current_attempt(w):
 def test_a_continue_says_which_attempt(w):
     resumed(w)
     tp = w.runner.ticket_progress
-    tp.followed["ACME-1"]["attempt"] = 2
+    w.runner.task_history.get("ACME-1")["attempt"] = 2
     tp.followed["ACME-1"]["digest"] = None
     later(w, 6)
     assert "Attempt 2 started " in again(w)["text"]
@@ -341,3 +343,293 @@ def test_the_old_comment_is_put_back_later_when_the_tracker_failed_and_keeps_a_p
     text = claim(w)["text"]
     assert "**Progress**" not in text and text.startswith("Edited by a person. The agent has taken this ticket")
     assert text.rstrip().endswith(MARKER) and "leftover" not in tp.followed["ACME-1"]
+
+
+# -- the same story in the console, whether or not the ticket shows it ----------------------------------------------
+
+def console_lines(w: World) -> tuple[str, list[str], list[str]]:
+    """The console's Progress card as text: its actions heading, its action lines and its step lines, each in the
+    comment's own form ("- 10:01 `words`", "- 10:00 taken")."""
+    pytest.importorskip("starlette")
+    from arceus_runner.console import status, views_tasks
+
+    def no_metrics(url, timeout=None):
+        raise status.httpx.ConnectError("refused")
+
+    real, status.httpx.get = status.httpx.get, no_metrics
+    try:
+        t = views_tasks.gather(w.cfg, "ACME-1", w.tmp / "config.yaml", now=w.now.timestamp())
+    finally:
+        status.httpx.get = real
+    v = t["progress"]["view"]
+    return (f"**Latest agent actions**{v.calls_words}:", [f"- {a.clock} `{a.words}`" for a in v.actions],
+            [f"- {s.clock} {s.words}" for s in v.steps])
+
+
+def section(text: str, head: str) -> list[str]:
+    """The lines of one block of the comment's Progress section."""
+    part = text.split(head, 1)[1].split("\n\n", 1)[0] if head in text else ""
+    return [x for x in part.splitlines() if x.startswith("- ")]
+
+
+def work(w: World) -> None:
+    """An attempt with more actions than are shown, a repeated one, a secret, a long one and Codex's remarks."""
+    take(w)
+    watch(w)
+    instance = running(w)
+    step(instance, "deliver", "delivered", int(w.now.timestamp() * 1000))
+    for i in range(8):
+        tool(w, instance, f"Edit <b>part {i}</b> of the form", at=(w.now + timedelta(seconds=i)).isoformat())
+    tool(w, instance, "Edit <b>part 7</b> of the form", at=(w.now + timedelta(seconds=9)).isoformat())
+    tool(w, instance, f"Read with the token {GL_TOKEN} " + "x" * 200, at=(w.now + timedelta(seconds=10)).isoformat())
+    step(instance, "gate.review", "retrying", int(w.now.timestamp() * 1000), "Sent back for rework · notes: 3")
+    later(w, 6)
+
+
+def test_the_console_shows_the_comments_lines_with_the_same_times(w):
+    work(w)
+    today = section(claim(w)["text"], "**Steps:**")
+    assert today == console_lines(w)[2] and today[0].endswith(" taken") and len(today[0].split(" ")) == 3
+    w.now += timedelta(days=1)  # the next day: every line says its date
+    later(w, 6)
+    text = claim(w)["text"]
+    title, actions, steps = console_lines(w)
+    assert title in text and "(10 tool calls in this attempt)" in title
+    assert actions == section(text, title) and len(actions) == 6
+    assert steps == section(text, "**Steps:**")
+    assert any("Codex review: sent back for rework (3 remarks)" in s for s in steps)
+    yesterday = (w.now - timedelta(days=1)).astimezone(w.cfg.schedule.tz).strftime("%b %d")
+    assert all(x.startswith(f"- {yesterday} ") for x in steps + actions)
+    assert GL_TOKEN not in text and GL_TOKEN not in " ".join(actions) and "<redacted>" in actions[0]
+    assert actions[0].endswith("…`")
+
+
+@pytest.mark.parametrize("settings", [{"tracker": {"progress_comment": False}}, None])
+def test_the_story_is_kept_when_the_ticket_does_not_show_it(tmp_path, secrets, monkeypatch, settings):
+    """With the section off, or a tracker that cannot edit a comment, the console has the same story."""
+    w = World(tmp_path, secrets, settings=settings)
+    try:
+        if settings is None:
+            monkeypatch.delattr(type(w.runner.ticket_progress.tracker), "edit_comment", raising=False)
+            monkeypatch.setattr(type(w.runner.ticket_progress), "enabled", property(lambda self: False))
+        work(w)
+        assert "**Progress**" not in claim(w)["text"] and w.yt.comment_edits == 0
+        title, actions, steps = console_lines(w)
+        assert "(10 tool calls in this attempt)" in title and len(actions) == 6
+        assert [s.split(" ", 2)[2] for s in steps] == [
+            "taken", "the agent started", "the brief reached the agent",
+            "Codex review: sent back for rework (3 remarks)"]
+    finally:
+        w.events.close()
+        w.store.close()
+
+
+def test_the_edit_failing_does_not_stop_the_story(w, monkeypatch):
+    from arceus_runner.http import ServiceError
+
+    def down(*a, **k):
+        raise ServiceError("youtrack", "unavailable", 503)
+
+    take(w)
+    monkeypatch.setattr(w.runner.ticket_progress.tracker, "edit_comment", down)
+    watch(w)
+    instance = running(w)
+    tool(w, instance, "Read the form")
+    step(instance, "gate", "running", int(w.now.timestamp() * 1000))
+    later(w, 6)
+    _title, actions, steps = console_lines(w)
+    assert len(actions) == 1 and actions[0].endswith(" `Read the form`")
+    assert steps[-1].endswith("the agent finished a pass; checks started")
+
+
+def test_a_continue_starts_the_console_story_again_at_once(w, monkeypatch):
+    """Even while the tracker does not list the "picking this up again" comment yet; a late line of the attempt before
+    never comes back."""
+    take(w)
+    watch(w)
+    instance = running(w)
+    tool(w, instance, "Read the old form")
+    later(w, 1)
+    tp = w.runner.ticket_progress
+    real = tp.tracker.comments
+    monkeypatch.setattr(tp.tracker, "comments", lambda db_id: [c for c in real(db_id) if "[arceus:continue:" not in c.text])
+    w.settle("ACME-1", "failed", review="needs-user", state_reason="needs-user")
+    w.tick()
+    later(w, 1)
+    w.yt.clock = w.store.task("ACME-1").failed_at_ms + 1000
+    w.yt.comment("2-1", "j.doe", "/continue")
+    w.tick()
+    w.tick()
+    later(w, 1)
+    assert w.store.task("ACME-1").state == "dispatched"
+    _title, actions, steps = console_lines(w)
+    assert [s.split(" ", 2)[2] for s in steps][:1] == ["picked up again"]
+    assert "taken" not in [s.split(" ", 2)[2] for s in steps] and actions == []
+    # The old attempt's step, read late, stays out.
+    w.runner.task_history.step("ACME-1", 1, "gate", "running", int((w.now - timedelta(hours=1)).timestamp() * 1000), "")
+    assert "the agent finished a pass; checks started" not in " ".join(console_lines(w)[2])
+
+
+def test_a_task_that_ended_keeps_its_steps_and_drops_its_actions(w):
+    work(w)
+    w.store.update_task("ACME-1", state="failed", reason="the build never passed")
+    later(w, 1)
+    _title, actions, steps = console_lines(w)
+    assert actions == [] and steps[-1].endswith(" failed")
+    assert section(claim(w)["text"], "**Steps:**") == steps
+    w.runner.ticket_progress.followed.clear()  # the comment's own record forgotten: the story stays
+    w.restart()
+    later(w, 1)
+    assert console_lines(w)[2] == steps
+
+
+def attempt_files(w: World, n: int, did: str, started, prior: list | None = None) -> tuple[Path, list]:
+    """Attempt `n` of the engine's record (keeping the earlier ones), with its own folder and Claude session."""
+    instance = w.tmp / "instances" / f"acme-1-{n}"
+    instance.mkdir(parents=True, exist_ok=True)
+    (instance / "claude-session-id").write_text(f"sess-{n}\n")
+    attempts = [*(prior or []), {"n": n, "dispatch_id": did, "instance": str(instance),
+                                 "started_at": started.isoformat()}]
+    f = w.cfg.paths.bulava_state / "tasks" / task_key("ACME-1") / "task.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"task_id": "ACME-1", "state": "running", "attempts": attempts}))
+    return instance, attempts
+
+
+def engine_step(instance: Path, did: str, stage: str, state: str, at, note: str = "") -> None:
+    with (instance / "run-events.jsonl").open("a") as f:
+        f.write(json.dumps({"v": 1, "ms": int(at.timestamp() * 1000), "dispatch_id": did, "stage": stage,
+                            "state": state, **({"note": note} if note else {})}) + "\n")
+
+
+def session_tool(w: World, n: int, description: str, at) -> None:
+    path = w.tmp / "claude-projects" / "-workspace" / f"sess-{n}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as f:
+        f.write(json.dumps({"type": "assistant", "timestamp": at.isoformat(), "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"description": description}}]}}) + "\n")
+
+
+def test_an_attempt_that_ended_before_any_look_is_read_to_its_end(w):
+    """The engine finished the attempt and the runner settled it in the same pass, before the watcher read a line of
+    it: its steps and its calls are read once before the story says how it ended."""
+    take(w)
+    watch(w)
+    start = w.now
+    instance, _ = attempt_files(w, 1, DID, start)
+    engine_step(instance, DID, "deliver", "delivered", start + timedelta(seconds=5))
+    for i in range(3):
+        session_tool(w, 1, f"Edit part {i}", start + timedelta(seconds=10 + i))
+    engine_step(instance, DID, "gate.verify", "done", start + timedelta(seconds=20))
+    engine_step(instance, DID, "run", "passed", start + timedelta(seconds=30))
+    w.store.update_task("ACME-1", state="done")
+    later(w, 1)
+    h = w.runner.task_history.get("ACME-1")
+    assert h["calls"] == 3 and h["closed"]
+    words = [s.split(" ", 2)[2] for s in console_lines(w)[2]]
+    assert words[-4:] == ["the brief reached the agent", "build and checks passed", "the attempt finished", "done"]
+    later(w, 1)  # read once: nothing told twice
+    assert [s.split(" ", 2)[2] for s in console_lines(w)[2]] == words and w.runner.task_history.get("ACME-1")["calls"] == 3
+
+
+def test_a_continue_keeps_the_new_attempts_early_lines_and_drops_the_old_ones_late_lines(w):
+    """Bulava starts the new attempt before the runner records the request as accepted: its first step and action
+    are earlier than that record and still the new attempt's. A line the old attempt's journal gets late is not."""
+    take(w)
+    watch(w)
+    old, prior = attempt_files(w, 1, DID, w.now)
+    engine_step(old, DID, "deliver", "delivered", w.now)
+    session_tool(w, 1, "Read the old form", w.now)
+    later(w, 1)
+    w.settle("ACME-1", "failed", review="needs-user", state_reason="needs-user")
+    w.tick()
+    later(w, 1)
+    w.yt.clock = w.store.task("ACME-1").failed_at_ms + 1000
+    w.yt.comment("2-1", "j.doe", "/continue")
+    # The engine's new attempt, written before the runner's pass that accepts the request.
+    begun = w.now - timedelta(seconds=40)
+    new, _ = attempt_files(w, 2, "dispatch-2", begun, prior)
+    engine_step(new, "dispatch-2", "deliver", "delivered", begun + timedelta(seconds=5))
+    session_tool(w, 2, "Read the new form", begun + timedelta(seconds=8))
+    engine_step(old, DID, "gate", "running", begun + timedelta(seconds=20))  # the old attempt's, read late
+    w.tick()
+    w.tick()
+    later(w, 1)
+    assert w.store.task("ACME-1").state == "dispatched"
+    _title, actions, steps = console_lines(w)
+    words = [s.split(" ", 2)[2] for s in steps]
+    assert words[0] == "picked up again" and "the brief reached the agent" in words
+    assert "the agent finished a pass; checks started" not in words and "taken" not in words
+    assert [a.split(" ", 2)[2] for a in actions] == ["`Read the new form`"]
+    clock = begun.astimezone(w.cfg.schedule.tz).strftime("%H:%M")
+    text = again(w)["text"]
+    assert f"Attempt 2 started {clock}." in text
+    assert section(text, "**Steps:**") == steps
+
+
+def test_the_heading_and_the_attempt_line_take_the_same_start(w):
+    take(w)
+    watch(w)
+    first, prior = attempt_files(w, 1, DID, w.now)
+    engine_step(first, DID, "deliver", "delivered", w.now)
+    later(w, 1)
+    retry = w.now + timedelta(minutes=30)
+    second, _ = attempt_files(w, 2, "dispatch-2", retry, prior)
+    engine_step(second, "dispatch-2", "deliver", "delivered", retry + timedelta(minutes=2))
+    w.now = retry + timedelta(minutes=3)
+    later(w, 1)
+    clock = retry.astimezone(w.cfg.schedule.tz).strftime("%H:%M")
+    text = claim(w)["text"]
+    assert f"Attempt 2 started {clock}." in text and f"- {clock} attempt 2 started" in section(text, "**Steps:**")
+    assert console_lines(w)[2] == section(text, "**Steps:**")
+
+
+def test_a_task_settled_in_the_first_pass_after_a_restart_is_read_before_anything_was_kept(w):
+    """No story at all yet (a runner that starts on a task it took before), and the engine's attempt is over: the
+    pass that settles it still reads its steps and calls before saying how it ended."""
+    take(w)
+    w.store.conn.execute("DELETE FROM runner_state WHERE key = 'task_progress:ACME-1'")
+    w.restart()
+    watch(w)
+    start = w.now
+    instance, _ = attempt_files(w, 1, DID, start)
+    engine_step(instance, DID, "deliver", "delivered", start + timedelta(seconds=5))
+    session_tool(w, 1, "Edit the form", start + timedelta(seconds=10))
+    session_tool(w, 1, "Run the tests", start + timedelta(seconds=11))
+    engine_step(instance, DID, "run", "passed", start + timedelta(seconds=30))
+    assert w.runner.task_history.get("ACME-1") is None
+    w.store.update_task("ACME-1", state="done")  # what reconcile does in that first pass
+    later(w, 1)
+    h = w.runner.task_history.get("ACME-1")
+    assert h is not None and h["calls"] == 2 and h["closed"]
+    words = [s.split(" ", 2)[2] for s in console_lines(w)[2]]
+    assert words[-3:] == ["the brief reached the agent", "the attempt finished", "done"]
+
+
+def test_a_long_transcript_is_read_to_its_end_before_the_attempt_closes(w, monkeypatch):
+    from arceus_runner import progress
+    monkeypatch.setattr(progress, "READ_LIMIT", 400)  # every call on a read of its own
+    take(w)
+    watch(w)
+    start = w.now
+    instance, _ = attempt_files(w, 1, DID, start)
+    for i in range(6):
+        session_tool(w, 1, f"Edit part {i} " + "x" * 150, start + timedelta(seconds=i))
+    w.store.update_task("ACME-1", state="done")
+    later(w, 1)
+    assert w.runner.task_history.get("ACME-1")["calls"] == 6
+
+
+def test_calls_without_a_description_show_their_count_in_both_places(w):
+    take(w)
+    watch(w)
+    instance, _ = attempt_files(w, 1, DID, w.now)
+    path = w.tmp / "claude-projects" / "-workspace" / "sess-1.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps({"type": "assistant", "timestamp": w.now.isoformat(), "message": {"content": [
+        {"type": "tool_use", "name": "TodoWrite", "input": {"todos": []}}]}}) + "\n" for _ in range(3)))
+    later(w, 6)
+    text = claim(w)["text"]
+    title, actions, _steps = console_lines(w)
+    assert "**Latest agent actions** (3 tool calls in this attempt):\nNone of them has a description to show." in text
+    assert title in text and actions == []

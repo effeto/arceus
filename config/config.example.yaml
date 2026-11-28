@@ -43,7 +43,8 @@ tracker:
     # merged: Testing                  # after every MR is merged (default Testing); null: stay in Code Review
     # answered: Code Review            # after a research answer (default code_review); null: stay In Progress
   # The comment that says the agent took a ticket keeps, while it works, a Progress section: what happens now,
-  # the agent's latest actions, the steps, the MRs. false: that comment stays as it was posted.
+  # the agent's latest actions, the steps, the MRs. false: that comment stays as it was posted; the console's
+  # Progress card shows the same story either way.
   # progress_comment: true
   # YouTrack
   url: https://youtrack.example.com

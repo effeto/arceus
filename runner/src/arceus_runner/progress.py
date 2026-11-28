@@ -12,7 +12,9 @@ The agent's own activity comes from its Claude Code transcript: when it last wro
 which tools it used since the last look (tool names and the agent's one-line descriptions, never
 commands or their output) and how many of them came back as an error. An `agent_activity` line at
 most every `activity_every`, and one `agent_quiet` when the agent has written nothing for
-`quiet_after` while the step is its own.
+`quiet_after` while the step is its own. The attempt's tool calls are counted from its start, and
+where the transcript was read up to is handed to `on_activity` (task_history.py keeps it), so a
+restarted runner goes on from there through `resume_activity` instead of missing or recounting calls.
 
 Everything here only reads files. A missing or unreadable file is "unknown", never an error: the
 task itself is followed by delivery.py through `task show`, whatever happens here.
@@ -33,6 +35,7 @@ from arceus_runner.events import EventLog
 
 NOTE_LIMIT = 300
 RECENT = 6
+READ_LIMIT = 16 * 1024 * 1024  # of a transcript per look: a first read of a long session goes on at the next look
 # Steps where the agent is expected to be silent: the gate, the verifier and Codex are working, or the
 # engine waits for a usage window. A quiet transcript then is not a stuck agent.
 NOT_AGENT_STAGES = ("gate", "run", "outcome")
@@ -114,8 +117,10 @@ class TaskProgress:
     quiet_reported: bool = False
     journal_sig: tuple = ()   # size and mtime of the journal files at the last read
     problem: str = ""         # the last read error, said once
-    calls: int = 0
+    calls: int = 0            # tool calls of this attempt, counted from its start
     recent: deque = field(default_factory=lambda: deque(maxlen=RECENT))
+    started: float = 0.0      # when the engine started this attempt: earlier transcript lines are another's
+    history_until: int = 0    # the transcript's size when first seen: lines up to it are counted, never activity
 
 
 def tool_target(name: str, args: dict, workspace: Path | tuple[Path, ...]) -> str:
@@ -159,7 +164,11 @@ class ProgressWatcher:
         self.quiet_after = quiet_after.total_seconds()
         self.projects_dir = projects_dir or Path.home() / ".claude" / "projects"
         self.tasks: dict[str, TaskProgress] = {}
-        self.on_step: Callable[[str, int, str, str, int, str], None] | None = None
+        # (task id, attempt, stage, state, ms, note, dispatch id, the attempt's start in epoch seconds)
+        self.on_step: Callable[..., None] | None = None
+        # Told after every read that moved through the transcript; asked where an attempt's reading stood.
+        self.on_activity: Callable[[TaskProgress], None] | None = None
+        self.resume_activity: Callable[[str, str], dict | None] | None = None
 
     # -- one look ---------------------------------------------------------------------------------
 
@@ -198,7 +207,8 @@ class ProgressWatcher:
         if did != p.dispatch_id:
             # A new attempt: a fresh cursor and transcript. A restarted runner starts here too, and goes
             # on from the cursor it saved, so the attempt's earlier steps are not written twice.
-            fresh = TaskProgress(p.task_id, dispatch_id=did, attempt=last.get("n") or len(attempts))
+            fresh = TaskProgress(p.task_id, dispatch_id=did, attempt=last.get("n") or len(attempts),
+                                 started=_when(last.get("started_at")) or 0.0)
             self._restore(fresh)
             self.tasks[p.task_id] = p = fresh
         instance = Path(last.get("instance") or "")
@@ -216,12 +226,50 @@ class ProgressWatcher:
         instance = Path(last.get("instance") or "")
         if p.dispatch_id and last.get("dispatch_id") == p.dispatch_id and last.get("instance") and instance.is_dir():
             self._read_steps(p, instance)
+            self._read_transcript(p, instance)  # what the agent did last: the question it asked, its final edits
+
+    def finish(self, task_id: str) -> None:
+        """Read the task's last attempt to its end once more: its steps and the agent's transcript. For an attempt that
+        ended between two looks, or before any look read it (the engine finished it and the runner settled it in the
+        same pass). What was read before is not told again: the step cursor and the transcript's kept reading say
+        where to go on from. Nothing is reported as activity."""
+        try:
+            attempts = (self._task_record(task_id) or {}).get("attempts") or []
+            if not attempts:
+                return
+            last = attempts[-1]
+            did = last.get("dispatch_id") or ""
+            p = self.tasks.get(task_id)
+            if p is None or p.dispatch_id != did:
+                p = TaskProgress(task_id, dispatch_id=did, attempt=last.get("n") or len(attempts),
+                                 started=_when(last.get("started_at")) or 0.0)
+                self._restore(p)
+            instance = Path(last.get("instance") or "")
+            if did and last.get("instance") and instance.is_dir():
+                self._read_steps(p, instance)
+                while True:  # to the transcript's end, a long one read by READ_LIMIT at a time
+                    before = (p.transcript, p.transcript_offset)
+                    self._read_transcript(p, instance)
+                    if (p.transcript, p.transcript_offset) == before or p.transcript is None:
+                        break
+        except OSError as e:
+            self.events.emit("progress_unreadable", task_id=task_id, reason=str(e))
 
     def _restore(self, p: TaskProgress) -> None:
         """After a restart: go on from the last step written, never write the attempt's steps again."""
         saved = self.store.progress_cursor(p.task_id)
         if saved and saved[0] == p.dispatch_id:
             p.last_ms, p.at_last_ms = saved[1], saved[2]
+        read = self.resume_activity(p.task_id, p.dispatch_id) if self.resume_activity else None
+        if read:
+            p.transcript = Path(read["transcript"])
+            p.transcript_offset = int(read.get("offset") or 0)
+            p.calls = int(read.get("calls") or 0)
+            p.recent.extend(tuple(r) for r in read.get("recent") or [])
+            try:
+                p.history_until = p.transcript.stat().st_size
+            except OSError:
+                p.history_until = p.transcript_offset
 
     def _task_record(self, task_id: str) -> dict | None:
         f = self.state_dir / "tasks" / task_key(task_id) / "task.json"
@@ -278,7 +326,7 @@ class ProgressWatcher:
         self._set_step(p, x)
         if self.on_step:
             self.on_step(p.task_id, p.attempt, str(x.get("stage") or "?"), str(x.get("state") or "?"),
-                         int(x.get("ms") or 0), _clip(str(x.get("note") or "")))
+                         int(x.get("ms") or 0), _clip(str(x.get("note") or "")), p.dispatch_id, p.started)
 
     def _set_step(self, p: TaskProgress, x: dict) -> None:
         stage, state = str(x.get("stage") or "?"), str(x.get("state") or "?")
@@ -310,10 +358,12 @@ class ProgressWatcher:
         if path is None:
             return
         if path != p.transcript:
-            # First sight (a new session, or a restarted runner): from its end. What came before is
-            # history, not activity, and counting it would report hours of calls as the last minute.
+            # First sight (a new session, or a runner with no record of how far it read): from the start, counting
+            # only this attempt's calls. What was written before now is history, not activity: it is counted and
+            # kept as the latest actions, never reported as the last minute's work.
             p.transcript = path
-            p.transcript_offset = path.stat().st_size
+            p.transcript_offset = 0
+            p.history_until = path.stat().st_size
         st = path.stat()
         p.agent_active_at = st.st_mtime
         if st.st_size < p.transcript_offset:
@@ -322,10 +372,26 @@ class ProgressWatcher:
             return
         with path.open("rb") as f:
             f.seek(p.transcript_offset)
-            data = f.read()
-        whole = data[:data.rfind(b"\n") + 1]
+            data = f.read(READ_LIMIT)
+        cut = data.rfind(b"\n") + 1
+        # One line longer than a whole read (a huge tool result): skipped, its rest is no whole line either.
+        whole = data[:cut] if cut or len(data) < READ_LIMIT else data
+        pos = p.transcript_offset
         p.transcript_offset += len(whole)
-        for entry in jsonl_lines(whole):
+        for raw in whole.split(b"\n")[:-1] if cut else []:
+            pos += len(raw) + 1
+            try:
+                entry = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+            at = _when(entry.get("timestamp"))
+            if p.started and at is not None and at < p.started:
+                continue  # an earlier attempt in the same session
+            live = pos > p.history_until
+            if entry.get("type") == "user" and not live:
+                continue
             if entry.get("type") == "user":
                 content = (entry.get("message") or {}).get("content")
                 p.tool_errors += sum(1 for part in content if isinstance(part, dict)
@@ -337,12 +403,14 @@ class ProgressWatcher:
             for part in (entry.get("message") or {}).get("content") or []:
                 if isinstance(part, dict) and part.get("type") == "tool_use":
                     name = str(part.get("name") or "?")
-                    p.tools[name] += 1
+                    if live:
+                        p.tools[name] += 1
                     p.calls += 1
                     p.last_tool, p.last_target = name, tool_target(name, part.get("input") or {}, self.roots)
                     if p.last_target and not (p.recent and p.recent[-1][2] == p.last_target):
-                        p.recent.append((_when(entry.get("timestamp")) or self.now().timestamp(), name,
-                                         p.last_target))
+                        p.recent.append((at or self.now().timestamp(), name, p.last_target))
+        if self.on_activity:
+            self.on_activity(p)
 
     def _agent_turn(self, p: TaskProgress) -> bool:
         """Whether the agent should be the one producing output now."""

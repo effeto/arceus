@@ -86,6 +86,52 @@
 </div>
 <p class="refreshed">Updated {{ ctx.app.now_text() }}. The page follows the runner by itself; a /continue on the ticket can take a task that is over up again.</p>
 </div>
+<div data-part="progress">
+{% if t.progress %}
+{% set p = t.progress %}
+{% set v = p.view %}
+{# The same lines as the Progress section of the ticket's comment (task_history.view), kept whether or not the runner
+   writes that section. #}
+<section class="card progress" id="progress" aria-labelledby="progress-title">
+  <div class="progress-head">
+    <h2 id="progress-title">Progress</h2>
+    {% if v %}<p class="note">{{ v.started_words }} Times in {{ p.tz }}.</p>{% endif %}
+  </div>
+  {% if p.quiet %}
+  <p class="notice warn quiet-alert" role="status" data-quiet><strong>The agent has written nothing for {{ p.quiet.for }}.</strong>
+    That is longer than {{ p.quiet.after }}, the <code class="lit">limits.agent_quiet_after</code> threshold{% if p.quiet.last %}; it last wrote at {{ p.quiet.last }}{% endif %}. It may be stuck, or thinking through something long. The attempt's own time limit still applies.</p>
+  {% endif %}
+  {% if not v %}
+  <p class="empty">Nothing recorded for this attempt{% if t.state in ("claimed", "dispatched", "publishing") %} yet{% endif %}.</p>
+  {% else %}
+  <div class="progress-blocks{% if not (v.show_actions or p.running) %} single{% endif %}">
+    {% if v.show_actions or p.running %}
+    <div class="progress-block">
+      <h3>Latest agent actions{% if v.calls %} <span class="count">{{ v.calls_words|trim }}</span>{% endif %}</h3>
+      {% if v.actions %}
+      <ol class="timeline">
+        {% for a in v.actions %}<li><time datetime="{{ a.iso }}">{{ a.clock }}</time><code class="lit">{{ a.words }}</code></li>
+        {% endfor %}
+      </ol>
+      {% elif v.calls %}
+      <p class="empty">{{ p.undescribed }}</p>
+      {% else %}
+      <p class="empty">No tool calls in this attempt yet.</p>
+      {% endif %}
+    </div>
+    {% endif %}
+    <div class="progress-block">
+      <h3>Steps</h3>
+      <ol class="timeline">
+        {% for s in v.steps %}<li{% if loop.last %} class="last"{% endif %}><time datetime="{{ s.iso }}">{{ s.clock }}</time><span>{{ s.words }}</span></li>
+        {% endfor %}
+      </ol>
+    </div>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+</div>
 <div data-part="mrs">
 {% if t.taken and t.kind != "review" %}
 <section id="mrs">

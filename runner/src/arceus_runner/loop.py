@@ -50,6 +50,7 @@ from arceus_runner.metrics import Metrics
 from arceus_runner import notify
 from arceus_runner.notify import Notifier
 from arceus_runner.progress import ProgressWatcher
+from arceus_runner.task_history import TaskHistory
 from arceus_runner.ticket_progress import TicketProgress
 from arceus_runner.screening import ClaudeClassifier, Classify, classifier_env
 from arceus_runner.http import AuthError, BadRequest, NotFound, ServiceClient, ServiceError, TransientError
@@ -155,7 +156,9 @@ class Runner:
         self.progress = ProgressWatcher(cfg.paths.bulava_state, cfg.paths.workspace, store, events, now,
                                         quiet_after=cfg.limits.agent_quiet_after,
                                         others=(cfg.qa.workspace,) if cfg.qa.workspace else ()) if self.delivery else None
-        self.ticket_progress = TicketProgress(self.delivery, self.progress, now) if self.progress else None
+        # The story of each task's attempt, kept whatever the tracker allows; the ticket's Progress section shows it.
+        self.task_history = TaskHistory(store, events, self.progress, now) if self.progress else None
+        self.ticket_progress = TicketProgress(self.delivery, self.task_history, now) if self.progress else None
         if self.progress:
             self.delivery.liveness = self.progress.liveness  # an attempt's timeout counts from its newest sign of life
         self.last_tick: float | None = None  # wall clock of the last finished tick, for the metrics
@@ -363,6 +366,11 @@ class Runner:
                 self.progress.poll()
             finally:
                 self.next_due["progress"] = self.mono() + self.cfg.schedule.poll_progress.total_seconds()
+            if self.task_history:
+                try:
+                    self.task_history.tick()
+                except Exception as e:
+                    self.events.emit("task_progress_failed", error=f"{type(e).__name__}: {e}")
             if self.ticket_progress:
                 try:
                     self.ticket_progress.tick()

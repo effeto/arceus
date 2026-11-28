@@ -269,6 +269,30 @@ pre.diff .ctx { color: var(--muted); }
 .question .answer-here .note { color: var(--muted); font-size: 0.875rem; }
 .mr-rows .tag.ok { color: var(--good); background: var(--good-soft); }
 .branch { margin: 10px 0 0; color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
+.progress-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin: 0 0 14px; }
+.progress-head h2 { margin: 0; }
+.progress-head .note { margin: 0; color: var(--muted); font-size: 0.875rem; }
+.quiet-alert { margin: 0 0 16px; }
+.progress-blocks { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px 32px; }
+.progress-blocks.single { grid-template-columns: minmax(0, 1fr); }
+.progress-block h3 { margin: 0 0 8px; font-size: 0.95rem; }
+.progress-block h3 .count { font-weight: 500; color: var(--muted); }
+.progress .empty { margin: 0; padding: 0; border: 0; background: none; color: var(--muted); }
+.timeline { list-style: none; margin: 0; padding: 0; }
+.timeline li { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: 10px; padding: 5px 0;
+               border-top: 1px solid var(--line); align-items: baseline; overflow-wrap: anywhere; }
+.timeline li:first-child { border-top: 0; }
+.timeline time { color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.timeline .lit { white-space: normal; overflow-wrap: anywhere; padding: 0; border: 0; background: none;
+                 font-size: 0.875rem; }
+.card.progress { margin-top: 16px; }
+.timeline li.last span { font-weight: 600; }
+@media (max-width: 760px) {
+  .progress-blocks { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 480px) {
+  .timeline li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
 .review h3 { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; margin: 0 0 12px; }
 .review .stale { margin: 0 0 12px; }
 

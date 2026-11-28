@@ -158,6 +158,7 @@ included (before the runner has a record of the task), and shows:
   answered without a change and the CI repairs in a row, against `max_review_rounds`, `max_review_answers` and
   `max_ci_fix_attempts`. The figures are config.yaml's now; the page says when the file has changed since the runner
   started, since it counts with the version it started with.
+- **Progress:** the current attempt's story, line for line what the Progress section on the ticket says, with the same times, and kept whether or not the runner writes that section ([task-lifecycle.md](task-lifecycle.md)): when the attempt started, the agent's latest actions newest first with how many tools it called in this attempt (when it called some and none says what it was about, the count shows with a line saying so, as on the ticket), and the steps oldest first. Times are in `schedule.timezone`; an event from another day shows its date. While the agent works and the live figures are current, an agent that has written nothing for longer than `limits.agent_quiet_after` is said plainly at the top of the card; never while the gate, the verifier or Codex has the turn, while the engine waits, while the task waits on a person, or when the figures are out of date, and the warning goes at the next refresh after the agent writes again. After a `/continue` the card starts with the new attempt. A task that is over keeps its steps, the last one saying how it ended, without the latest actions. A queued ticket and people's merge requests the runner only reviews have no card; a task taken before anything was recorded says so.
 - **Merge requests:** one per repository, each with the commit Codex passed, and the branch. A research ticket says
   nothing is published.
 - **Code reviews asked for** on the ticket, newest first, each under its own engine task (`<KEY>.review-<n>`) with its
@@ -174,7 +175,7 @@ final. Figures are matched to the task by its engine task id, so another task's 
 as this one's.
 
 An open page follows the task every 15 seconds without a reload: each part (the reason, the question, the security
-hold, the live figures and limits, the merge requests, the code reviews) is put in again only when it changed. A
+hold, the live figures and limits, the progress, the merge requests, the code reviews) is put in again only when it changed. A
 question still waiting therefore stays exactly as it is while it is read; an answered one goes, the next one comes,
 and merge requests and reviews appear as the runner records them. A task that is over is still followed, since a
 `/continue` on the ticket can take it up again. It asks the way a run's page does: one request at a time, a request

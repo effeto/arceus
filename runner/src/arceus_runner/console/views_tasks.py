@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from starlette.responses import HTMLResponse, Response
 from starlette.routing import Route
 
+from arceus_runner import task_history
 from arceus_runner.config import Config
 from arceus_runner.console import execution as ex
 from arceus_runner.console import files, links, status
@@ -155,6 +156,27 @@ def _ahead(store: ReviewStore, cfg: Config) -> str:
     return ""
 
 
+def _progress(cfg: Config, store: ReviewStore, task, now: float, why: dict, view: dict | None,
+              fresh: dict | None) -> dict | None:
+    """The Progress card: the current attempt's latest agent actions and steps, line for line what the ticket's
+    Progress section says (task_history.view), whether or not the runner writes that section. None for a ticket that
+    is not the agent's (people's merge requests the runner only reviews). `quiet`: the agent has written nothing for
+    longer than limits.agent_quiet_after while the step is its own and the figures are current."""
+    if task is None or task.people_work:
+        return None
+    h = task_history.read(store, task.task_id)
+    out: dict = {"view": task_history.view(task, h, cfg.schedule.tz, now) if h else None, "quiet": None,
+                 "tz": cfg.schedule.tz.key, "running": task.state == "dispatched",
+                 "undescribed": task_history.UNDESCRIBED}
+    after = cfg.limits.agent_quiet_after.total_seconds()
+    quiet = (view or {}).get("quiet")
+    if why["code"] == "working" and fresh is None and quiet is not None and quiet >= after:
+        out["quiet"] = {"for": ex.duration(quiet), "after": ex.duration(after),
+                        "last": task_history.clock(view["active_at"], now, cfg.schedule.tz)
+                        if view.get("active_at") else ""}
+    return out
+
+
 def gather(cfg: Config, key: str, config_path, now: float | None = None) -> dict | None:
     """Everything one task's page shows, or None when the runner has neither taken nor queued this ticket."""
     now = now or time.time()
@@ -200,6 +222,7 @@ def gather(cfg: Config, key: str, config_path, now: float | None = None) -> dict
             continue_until=_continue_until(cfg, task) if taken else "")
         why = ex.reason(facts)
         issue = links.issue_url(cfg)(key)
+        fresh = ex.freshness(runner, running, view, now)
 
         out = {
             "key": key, "issue_url": issue, "taken": taken, "state": state, "why": why, "runner": runner,
@@ -208,7 +231,8 @@ def gather(cfg: Config, key: str, config_path, now: float | None = None) -> dict
             "state_words": status.STATE_WORDS.get(state, state) if taken else "Queued",
             "author": task.tag_author if task else "",
             "updated_at": task.updated_at if task else "",
-            "live": view, "fresh": ex.freshness(runner, running, view, now),
+            "live": view, "fresh": fresh,
+            "progress": _progress(cfg, store, task, now, why, view, fresh) if taken else None,
             "question": q, "hold": _hold(store, key) if taken and state == "security_hold" else None,
             "limits": _limits(cfg, task, now, _config_note(config_path, store))
             if taken else None,

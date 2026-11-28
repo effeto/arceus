@@ -683,7 +683,7 @@ def test_an_open_page_follows_the_task_through_questions_merge_requests_and_revi
     c = signed_in(w.settings, "owner@example.com")
     task(w.store, "ACME-7", "dispatched", "Pick a store")
     first = parts_of(c.get("/tasks/ACME-7/").text)
-    assert set(first) == {"head", "question", "hold", "facts", "mrs", "reviews"} and first["question"] == ""
+    assert set(first) == {"head", "question", "hold", "facts", "progress", "mrs", "reviews"} and first["question"] == ""
 
     def live() -> dict[str, str]:
         r = c.get("/tasks/ACME-7/live")
@@ -746,3 +746,143 @@ def test_the_task_page_asks_one_request_at_a_time_never_shows_an_older_answer_an
     r = subprocess.run(["node", str(Path(__file__).with_name("console_refresh_parts_check.js"))], input=CONSOLE_JS,
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr + r.stdout
+
+
+# -- the attempt's progress -------------------------------------------------------------------------------------------
+
+def history(store: ReviewStore, key: str, now: float, **extra) -> None:
+    """A task's story as the runner keeps it (task_history.py)."""
+    store.set_state(f"task_progress:{key}", {
+        "since": now - 3600, "continues": 0, "attempt": 1, "calls": 41, "state": "dispatched",
+        "steps": [[now - 3600, "taken"], [now - 3590, "the agent started"], [now - 3000, "the brief reached the agent"],
+                  [now - 600, "Codex review: sent back for rework (3 remarks)"]],
+        "recent": [[now - 300, "Bash", "Wait for make verify to report"],
+                   [now - 120, "Edit", "<script>alert(1)</script> in app/views.py"]], **extra})
+
+
+def progress_of(html: str) -> str:
+    return parts_of(html)["progress"]
+
+
+def test_the_progress_card_shows_the_latest_actions_and_the_steps_in_the_runners_timezone(w):
+    now = time.time()
+    task(w.store, "ACME-12", "dispatched")
+    history(w.store, "ACME-12", now)
+    w.metrics_text = metrics(steps={"ACME-12": ("agent", "running", now - 600)}, observed={"ACME-12": now - 3},
+                             active={"ACME-12": now - 60}, quiet={"ACME-12": 60})
+    card = progress_of(page(w, "/tasks/ACME-12/"))
+    text = text_of(card)
+    from arceus_runner import task_history
+    from arceus_runner.config import Config
+    cfg = Config.model_validate(yaml.safe_load(w.settings.config_path.read_text()))
+    hhmm = task_history.clock(now - 300, now, cfg.schedule.tz)
+    assert "Latest agent actions (41 tool calls in this attempt)" in text
+    assert f"{hhmm} Wait for make verify to report" in text
+    assert "Codex review: sent back for rework (3 remarks)" in text and "the brief reached the agent" in text
+    assert f"Times in {cfg.schedule.tz.key}" in text
+    assert "<script>" not in card and "&lt;script&gt;" in card
+    # Newest action first, steps oldest first: as on the ticket.
+    assert card.index("app/views.py") < card.index("Wait for make verify")
+    assert card.index("taken") < card.index("Codex review")
+    assert "data-quiet" not in card
+
+
+def test_an_event_from_another_day_shows_its_date(w):
+    now = time.time()
+    task(w.store, "ACME-12", "code_review")
+    history(w.store, "ACME-12", now, steps=[[now - 3 * 86400, "taken"], [now - 60, "merge requests opened for review"]])
+    from arceus_runner.config import Config
+    cfg = Config.model_validate(yaml.safe_load(w.settings.config_path.read_text()))
+    day = ex.datetime.fromtimestamp(now - 3 * 86400, cfg.schedule.tz).strftime("%b %d")
+    text = text_of(progress_of(page(w, "/tasks/ACME-12/")))
+    assert f"{day} " in text and "taken" in text
+
+
+def test_a_quiet_agent_is_said_plainly_only_on_its_own_turn_and_goes_once_it_acts(w):
+    now = time.time()
+    task(w.store, "ACME-12", "dispatched")
+    history(w.store, "ACME-12", now)
+    quiet = 35 * 60  # the example config's limits.agent_quiet_after is 20 minutes
+    w.metrics_text = metrics(steps={"ACME-12": ("agent", "running", now - 3600)}, observed={"ACME-12": now - 3},
+                             active={"ACME-12": now - quiet}, quiet={"ACME-12": quiet})
+    card = progress_of(page(w, "/tasks/ACME-12/"))
+    assert "data-quiet" in card and "The agent has written nothing for 35 min." in text_of(card)
+    assert "limits.agent_quiet_after" in card
+    # Checks have the turn: the agent is meant to be quiet.
+    w.metrics_text = metrics(steps={"ACME-12": ("gate.review", "running", now - 3600)}, observed={"ACME-12": now - 3},
+                             active={"ACME-12": now - quiet})
+    assert "data-quiet" not in progress_of(page(w, "/tasks/ACME-12/"))
+    # The figures are old: the page says that instead, never that the agent is quiet.
+    w.metrics_text = metrics(last_tick=now - 3600, steps={"ACME-12": ("agent", "running", now - 3600)},
+                             observed={"ACME-12": now - 3700}, active={"ACME-12": now - quiet},
+                             quiet={"ACME-12": quiet})
+    assert "data-quiet" not in progress_of(page(w, "/tasks/ACME-12/"))
+    # Waiting for a person: no quiet warning either.
+    w.store.update_task("ACME-12", state="needs_input")
+    w.metrics_text = metrics()
+    assert "data-quiet" not in progress_of(page(w, "/tasks/ACME-12/"))
+    # Back at work and acting: the next refresh has no warning.
+    w.store.update_task("ACME-12", state="dispatched")
+    w.metrics_text = metrics(steps={"ACME-12": ("agent", "running", now - 3600)}, observed={"ACME-12": now - 3},
+                             active={"ACME-12": now - 30}, quiet={"ACME-12": 30})
+    c = signed_in(w.settings, "owner@example.com")
+    assert "data-quiet" not in progress_of(c.get("/tasks/ACME-12/live").text)
+
+
+def test_a_finished_task_keeps_its_steps_and_no_latest_actions(w):
+    now = time.time()
+    task(w.store, "ACME-3", "failed", reason="boom")
+    history(w.store, "ACME-3", now, state="failed", closed=True,
+            steps=[[now - 3600, "taken"], [now - 60, "build or checks failed; the agent fixes them"], [now - 5, "failed"]])
+    card = progress_of(page(w, "/tasks/ACME-3/"))
+    assert "Latest agent actions" not in card and "Wait for make verify" not in card
+    assert 'class="last"' in card and text_of(card).rstrip().endswith("failed")
+
+
+def test_no_card_for_a_queued_ticket_or_peoples_merge_requests_and_a_short_line_before_anything_happened(w):
+    w.store.record_trigger("ACME-20", "tag-1", "ivan", True, 1)
+    assert progress_of(page(w, "/tasks/ACME-20/")) == ""
+    task(w.store, "ACME-21", "code_review", kind="review")
+    assert progress_of(page(w, "/tasks/ACME-21/")) == ""
+    task(w.store, "ACME-22", "claimed")
+    assert "Nothing recorded for this attempt yet." in progress_of(page(w, "/tasks/ACME-22/"))
+
+
+def test_a_running_attempt_without_tool_calls_says_so(w):
+    now = time.time()
+    task(w.store, "ACME-12", "dispatched")
+    history(w.store, "ACME-12", now, calls=0, recent=[])
+    text = text_of(progress_of(page(w, "/tasks/ACME-12/")))
+    assert "No tool calls in this attempt yet." in text and "tool calls in this attempt)" not in text
+
+
+def test_an_open_page_gets_new_actions_and_steps_and_a_continues_new_attempt_without_a_reload(w):
+    now = time.time()
+    c = signed_in(w.settings, "owner@example.com")
+    task(w.store, "ACME-12", "dispatched")
+    assert "Nothing recorded" in progress_of(c.get("/tasks/ACME-12/").text)
+
+    def card() -> str:
+        return progress_of(c.get("/tasks/ACME-12/live").text)
+
+    history(w.store, "ACME-12", now)
+    first = card()
+    assert "Wait for make verify" in first and card() == first  # unchanged: the script leaves it alone
+    history(w.store, "ACME-12", now, calls=42, recent=[[now - 300, "Bash", "Wait for make verify to report"],
+                                                        [now - 5, "Read", "Run the unit tests"]])
+    second = card()
+    assert second != first and "Run the unit tests" in second and "42 tool calls" in second
+    # A /continue the runner accepted: the story starts again, counter and all, in one refresh.
+    w.store.set_state("task_progress:ACME-12", {"since": now, "continues": 1, "steps": [[now, "picked up again"]]})
+    third = text_of(card())
+    assert "picked up again" in third and "taken" not in third and "42 tool calls" not in third
+    assert "Wait for make verify" not in third
+
+
+def test_calls_without_a_description_never_read_as_no_calls(w):
+    now = time.time()
+    task(w.store, "ACME-12", "dispatched")
+    history(w.store, "ACME-12", now, calls=3, recent=[])
+    text = text_of(progress_of(page(w, "/tasks/ACME-12/")))
+    assert "Latest agent actions (3 tool calls in this attempt)" in text
+    assert "None of them has a description to show." in text and "No tool calls" not in text
