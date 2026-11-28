@@ -633,3 +633,39 @@ def test_calls_without_a_description_show_their_count_in_both_places(w):
     title, actions, _steps = console_lines(w)
     assert "**Latest agent actions** (3 tool calls in this attempt):\nNone of them has a description to show." in text
     assert title in text and actions == []
+
+
+def test_an_engine_retry_switches_the_number_start_count_and_actions_together(w):
+    """The engine starts its next attempt by itself: the heading, the count and the latest actions all turn to it at
+    the same look, before its first call, after it, and after a restart."""
+    take(w)
+    watch(w)
+    first, prior = attempt_files(w, 1, DID, w.now)
+    engine_step(first, DID, "deliver", "delivered", w.now)
+    session_tool(w, 1, "Edit the old form", w.now)
+    session_tool(w, 1, "Run the old tests", w.now + timedelta(seconds=1))
+    later(w, 6)
+    assert "(2 tool calls in this attempt)" in claim(w)["text"]
+    retry = w.now + timedelta(minutes=1)
+    second, _ = attempt_files(w, 2, "dispatch-2", retry, prior)
+    engine_step(second, "dispatch-2", "deliver", "delivered", retry + timedelta(seconds=5))
+    w.now = retry + timedelta(seconds=10)
+    later(w, 1)
+    clock = retry.astimezone(w.cfg.schedule.tz).strftime("%H:%M")
+    text = claim(w)["text"]
+    title, actions, _steps = console_lines(w)
+    assert f"Attempt 2 started {clock}." in text and "**Latest agent actions**" not in text
+    assert actions == [] and "tool calls" not in title
+    session_tool(w, 2, "Edit the new form", retry + timedelta(seconds=20))
+    later(w, 6)
+    text = claim(w)["text"]
+    title, actions, _steps = console_lines(w)
+    assert "(1 tool call in this attempt)" in title and title in text
+    assert [a.split(" ", 2)[2] for a in actions] == ["`Edit the new form`"] and actions == section(text, title)
+    w.restart()
+    watch(w)
+    session_tool(w, 2, "Run the new tests", retry + timedelta(seconds=30))
+    later(w, 6)
+    title, actions, _steps = console_lines(w)
+    assert "(2 tool calls in this attempt)" in title
+    assert [a.split(" ", 2)[2] for a in actions] == ["`Run the new tests`", "`Edit the new form`"]

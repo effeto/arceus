@@ -155,6 +155,69 @@ def read(store, task_id: str) -> dict | None:
     return found[0] if found and isinstance(found[0], dict) else None
 
 
+def story(store, task: Task, now: float) -> dict | None:
+    """The story of the task's attempt now, for anyone who only reads (the console): the one kept, or a new one from
+    the moment the runner accepted a `/continue` (delivery._resumed journals its comment in the same transaction),
+    before the runner's next look has kept it. None when nothing was kept for the task."""
+    h = read(store, task.task_id)
+    continues = store.count_actions(f"{task.task_id}:comment:continue:")
+    if h is not None and int(h.get("continues") or 0) != continues:
+        h = begin(store, task, h, continues, now)
+    return h
+
+
+def begin(store, task: Task, old: dict | None, continues: int, now: float) -> dict:
+    """A new story: the task taken (`continues` 0), or picked up again by its latest `/continue`."""
+    if continues:
+        since = epoch(task.attempt_started) or now
+        words = PICKED_UP
+    else:
+        row = store.conn.execute("SELECT created_at FROM tasks WHERE task_id = ?", (task.task_id,)).fetchone()
+        # The runner takes a ticket and looks here in the same pass; a runner that starts on a task it took earlier
+        # still dates "taken" from the record.
+        since = min((epoch(row["created_at"]) if row else 0.0) or now, now)
+        words = STATE_WORDS["claimed"]
+    h: dict = {"since": since, "continues": continues, "steps": []}
+    add_step(h, since, words)
+    if old:
+        # The engine attempts of the story before are over for this one: a line of theirs read from now on stays out.
+        # Steps the engine told between the runner accepting the request and this look are the new attempt's.
+        for t, w in old.get("steps") or []:
+            if float(t) >= since and w not in (BACK, PICKED_UP, STATE_WORDS["claimed"]):
+                add_step(h, float(t), w)
+        if old.get("step") and any(float(t) >= since for t, _ in old.get("steps") or []):
+            h["step"] = old["step"]
+        ended = set(old.get("ended") or [])
+        for d in (old.get("dispatch"), (old.get("cursor") or {}).get("dispatch")):
+            if d:
+                ended.add(d)
+        h["ended"] = sorted(ended)
+    return h
+
+
+def _attempt(h: dict, attempt: int, at: float) -> None:
+    """The engine's attempt `attempt`, started at `at`: the one record the heading and the "attempt N started" step
+    both take their number and time from."""
+    if attempt == h.get("attempt"):
+        return
+    if h.get("attempt"):
+        h.setdefault("steps", []).append([at, f"attempt {attempt} started"])
+    h["attempt"] = attempt
+    h["attempt_at"] = at
+
+
+def add_step(h: dict, when: float, words: str, attempt: int = 0, started: float = 0.0) -> None:
+    """A step of the story, in the engine's attempt `attempt` (started at `started`) when it names one."""
+    steps = h.setdefault("steps", [])
+    if attempt:
+        _attempt(h, attempt, started or when)
+    if steps and steps[-1][1] == words:
+        return
+    steps.append([when, words])
+    if len(steps) > STEPS_KEPT:
+        del steps[1:len(steps) - STEPS_KEPT + 1]
+
+
 class TaskHistory:
     def __init__(self, store, events, watcher, now: Callable[[], datetime] = lambda: datetime.now(UTC)):
         self.store = store
@@ -209,62 +272,29 @@ class TaskHistory:
         return h
 
     def _begin(self, task: Task, old: dict | None, continues: int) -> dict:
-        now = self.now().timestamp()
-        if continues:
-            since = epoch(task.attempt_started) or now
-            words = PICKED_UP
-        else:
-            row = self.store.conn.execute("SELECT created_at FROM tasks WHERE task_id = ?", (task.task_id,)).fetchone()
-            # The runner takes a ticket and looks here in the same pass; a runner that starts on a task it took
-            # earlier still dates "taken" from the record.
-            since = min((epoch(row["created_at"]) if row else 0.0) or now, now)
-            words = STATE_WORDS["claimed"]
-        h: dict = {"since": since, "continues": continues, "steps": []}
-        self._note(h, since, words)
-        if old:
-            # Steps the engine told between the runner accepting the request and this look belong to the new attempt;
-            # what the agent did before belongs to the old one, and so does whatever its transcript still says.
-            for t, w in old.get("steps") or []:
-                if float(t) >= since and w not in (BACK, PICKED_UP, STATE_WORDS["claimed"]):
-                    self._note(h, float(t), w)
-            h["recent"] = [r for r in old.get("recent") or [] if float(r[0]) >= since]
-            if old.get("step") and any(float(t) >= since for t, _ in old.get("steps") or []):
-                h["step"] = old["step"]
-            # The engine attempts of the story before: anything of theirs read from now on is theirs. Anything of
-            # another dispatch is the new attempt's, however early the engine wrote it (it may start the attempt
-            # before the runner has recorded the request as accepted).
-            ended = set(old.get("dispatches") or []) | set(old.get("ended") or [])
-            if (old.get("cursor") or {}).get("dispatch"):
-                ended.add(old["cursor"]["dispatch"])
-            h["ended"] = sorted(ended)
+        h = begin(self.store, task, old, continues, self.now().timestamp())
         self.kept[task.task_id] = h
         return h
 
-    def _ours(self, h: dict, dispatch_id: str, when: float) -> bool:
-        """Whether a line of the engine belongs to this story: by its dispatch when it has one, by its time if not."""
-        if dispatch_id:
-            if dispatch_id in (h.get("ended") or []):
-                return False
-            if dispatch_id not in h.setdefault("dispatches", []):
-                h["dispatches"].append(dispatch_id)
-            return True
-        return when >= float(h.get("since") or 0)
-    def _note(self, h: dict, when: float, words: str, attempt: int = 0, started: float = 0.0) -> None:
-        """A step of the story. `attempt` and `started`: the engine's attempt it belongs to and when the engine started
-        that attempt, the one record both the heading and the "attempt N started" line take their number and time
-        from."""
-        steps = h.setdefault("steps", [])
-        if attempt and attempt != h.get("attempt"):
-            at = started or when
-            if h.get("attempt"):
-                steps.append([at, f"attempt {attempt} started"])
-            h["attempt"] = attempt
-            h["attempt_at"] = at
-        if steps and steps[-1][1] == words:
-            return
-        steps.append([when, words])
-        if len(steps) > STEPS_KEPT:
-            del steps[1:len(steps) - STEPS_KEPT + 1]
+    def _ours(self, h: dict, dispatch_id: str, when: float, attempt: int = 0, started: float = 0.0) -> bool:
+        """Whether a line of the engine belongs to this story: by its dispatch when it has one, by its time if not.
+        A dispatch not seen before is the engine's next attempt: its number, its start, its tool calls and the agent's
+        latest actions all switch to it together, and the attempt before is over for this story (a late line of it
+        stays out). Its lines count however early the engine wrote them, also before the runner recorded the
+        `/continue` that started it."""
+        if not dispatch_id:
+            return when >= float(h.get("since") or 0)
+        if dispatch_id in (h.get("ended") or []):
+            return False
+        if dispatch_id != h.get("dispatch"):
+            if h.get("dispatch"):
+                h.setdefault("ended", []).append(h["dispatch"])
+            h["dispatch"] = dispatch_id
+            h.update(calls=0, recent=[])
+            h.pop("cursor", None)
+            if attempt:
+                _attempt(h, attempt, started or when)
+        return True
 
     # -- what the progress watcher tells ------------------------------------------------------------
 
@@ -277,9 +307,9 @@ class TaskHistory:
                 return
             h = self.current(task)
             when = (ms / 1000) if ms else self.now().timestamp()
-            if not self._ours(h, dispatch_id, when):
+            if not self._ours(h, dispatch_id, when, attempt, started):
                 self._save(task_id)
-                return  # the attempt before the last `/continue`, read late
+                return  # an attempt this story has left behind, read late
             h["step"] = [stage, state]
             words = STEP_WORDS.get((stage, state))
             if state in ("waiting", "parked"):
@@ -288,7 +318,7 @@ class TaskHistory:
                 n = note.rsplit(" ", 1)[-1] if note else ""
                 words += f" ({n} remarks)" if n.isdigit() else ""
             if words:
-                self._note(h, when, words, attempt, started)
+                add_step(h, when, words, attempt, started)
             self._save(task_id)
         except Exception as e:
             self.events.emit("task_progress_failed", task_id=task_id, error=f"{type(e).__name__}: {e}")
@@ -301,10 +331,8 @@ class TaskHistory:
             if task is None:
                 return
             h = self.current(task)
-            if not self._ours(h, p.dispatch_id, self.now().timestamp()):
-                return  # the attempt before the last `/continue`
-            if not h.get("attempt") and p.attempt:
-                h["attempt"], h["attempt_at"] = p.attempt, p.started or None
+            if not self._ours(h, p.dispatch_id, self.now().timestamp(), p.attempt, p.started):
+                return  # an attempt this story has left behind
             h["calls"] = p.calls
             h["cursor"] = {"dispatch": p.dispatch_id, "transcript": str(p.transcript) if p.transcript else "",
                            "offset": p.transcript_offset, "calls": p.calls}
@@ -370,7 +398,7 @@ class TaskHistory:
             h = self.current(task)
         if task.state != h.get("state"):
             back = task.state in ACTIVE_STATES and h.get("state") in (*WAITING, *ENDED)
-            self._note(h, self.now().timestamp(), BACK if back else STATE_WORDS.get(task.state, task.state))
+            add_step(h, self.now().timestamp(), BACK if back else STATE_WORDS.get(task.state, task.state))
             h["state"] = task.state
         h["closed"] = task.state in ENDED
         self._save(task.task_id)

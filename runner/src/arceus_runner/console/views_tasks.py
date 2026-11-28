@@ -164,7 +164,7 @@ def _progress(cfg: Config, store: ReviewStore, task, now: float, why: dict, view
     longer than limits.agent_quiet_after while the step is its own and the figures are current."""
     if task is None or task.people_work:
         return None
-    h = task_history.read(store, task.task_id)
+    h = task_history.story(store, task, now)
     out: dict = {"view": task_history.view(task, h, cfg.schedule.tz, now) if h else None, "quiet": None,
                  "tz": cfg.schedule.tz.key, "running": task.state == "dispatched",
                  "undescribed": task_history.UNDESCRIBED}

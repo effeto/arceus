@@ -872,8 +872,12 @@ def test_an_open_page_gets_new_actions_and_steps_and_a_continues_new_attempt_wit
                                                         [now - 5, "Read", "Run the unit tests"]])
     second = card()
     assert second != first and "Run the unit tests" in second and "42 tool calls" in second
-    # A /continue the runner accepted: the story starts again, counter and all, in one refresh.
-    w.store.set_state("task_progress:ACME-12", {"since": now, "continues": 1, "steps": [[now, "picked up again"]]})
+    # A /continue the runner accepted (delivery._resumed: the new attempt's start and its comment journaled in one
+    # transaction): the next refresh starts the story again, counter and all, before the runner looks again.
+    with w.store.transaction():
+        w.store.update_task("ACME-12", state="dispatched", attempt_started=ex.datetime.fromtimestamp(now).astimezone()
+                            .isoformat())
+        w.store.action_intent("ACME-12:comment:continue:c-1", "ACME-12", "comment", "{}")
     third = text_of(card())
     assert "picked up again" in third and "taken" not in third and "42 tool calls" not in third
     assert "Wait for make verify" not in third

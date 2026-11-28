@@ -99,7 +99,7 @@
   </div>
   {% if p.quiet %}
   <p class="notice warn quiet-alert" role="status" data-quiet><strong>The agent has written nothing for {{ p.quiet.for }}.</strong>
-    That is longer than {{ p.quiet.after }}, the <code class="lit">limits.agent_quiet_after</code> threshold{% if p.quiet.last %}; it last wrote at {{ p.quiet.last }}{% endif %}. It may be stuck, or thinking through something long. The attempt's own time limit still applies.</p>
+    That is over the {{ p.quiet.after }} of <code class="lit">limits.agent_quiet_after</code>{% if p.quiet.last %}; it last wrote at {{ p.quiet.last }}{% endif %}. It may be stuck or working through something long.</p>
   {% endif %}
   {% if not v %}
   <p class="empty">Nothing recorded for this attempt{% if t.state in ("claimed", "dispatched", "publishing") %} yet{% endif %}.</p>

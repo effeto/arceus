@@ -15,7 +15,7 @@ a whole discussion above where people are reading, where nobody looks for it. Wh
 the section moves on, the comment it leaves is put back as the runner first posted it.
 
     what changes                                   when the comment is edited
-    the task's state, or the engine's step         at the next look
+    the state, the engine's step or attempt        at the next look
     only the agent's latest actions                at most every schedule.progress_comment_every
     nothing                                        never: an edit is not a heartbeat
 
@@ -208,7 +208,8 @@ class TicketProgress:
                 entry["written_state"] = task.state
                 self._save()
             return
-        moved = task.state != entry.get("written_state") or h.get("step") != entry.get("written_step")
+        moved = (task.state != entry.get("written_state") or h.get("step") != entry.get("written_step")
+                 or h.get("attempt") != entry.get("written_attempt"))
         if not moved and now - float(entry.get("edited") or 0) < self.every:
             return
         text = self.compose(entry, body, now)
@@ -219,7 +220,8 @@ class TicketProgress:
             self._save()
             self.events.emit("progress_comment_gone", task_id=task.task_id, comment=entry["comment"])
             return
-        entry.update(digest=digest, edited=now, written_state=task.state, written_step=h.get("step"), problem=None)
+        entry.update(digest=digest, edited=now, written_state=task.state, written_step=h.get("step"),
+                     written_attempt=h.get("attempt"), problem=None)
         if task.state in ENDED:
             entry["closed"] = True
         self._save()
