@@ -1161,8 +1161,6 @@ class Cleanup:
             now = self._owners()
             if not now.releasable(it.task):
                 return self._kept(it, f"{it.task} has work again since the plan ({now.phase(it.task)})")
-        if it.kind == "image" and it.action == "prune":
-            return self._do_image_prune(run_id, it)
         do = {"container": self._do_container, "network": self._do_network, "volume": self._do_volume,
               "image": self._do_image, "repo": self._do_repo, "branch": self._do_branch, "folder": self._do_folder,
               "process": self._do_process}.get(it.kind)
@@ -1249,6 +1247,12 @@ class Cleanup:
         return "done"
 
     def _do_image(self, run_id: str, it: Item) -> str:
+        """An image: the build cache pruned as a whole (action prune), or one image removed."""
+        if it.action == "prune":
+            return self._do_image_prune(run_id, it)
+        return self._remove_image(run_id, it)
+
+    def _remove_image(self, run_id: str, it: Item) -> str:
         img = self.docker.image(it.ref)
         if img is None:
             return "gone"

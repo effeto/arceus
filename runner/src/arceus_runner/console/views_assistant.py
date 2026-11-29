@@ -28,6 +28,7 @@ from arceus_runner.console import files, views_ops, views_settings
 from arceus_runner.console.hostops import ASSISTANT_KEYS, KEY_VALUE
 from arceus_runner.console.store import ConsoleError
 from arceus_runner.console.web import Ctx, page
+from arceus_runner.times import parse_time
 
 SECTIONS: tuple[str, ...] = ()
 STALE = 100
@@ -55,7 +56,7 @@ def _json(path: Path) -> dict:
 
 def _age(iso: str | None) -> float | None:
     try:
-        return (datetime.now(UTC) - datetime.fromisoformat(str(iso))).total_seconds()
+        return (datetime.now(UTC) - parse_time(iso)).total_seconds()
     except (TypeError, ValueError):
         return None
 

@@ -29,6 +29,7 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from arceus_runner.db import ACTIVE_STATES, Task
+from arceus_runner.times import parse_time
 
 KEY_PREFIX = "task_progress:"
 WAITING = ("needs_input", "code_review", "security_hold")
@@ -72,7 +73,7 @@ def key(task_id: str) -> str:
 def epoch(iso: str | None) -> float:
     """A stored ISO time as epoch seconds; 0 when unknown."""
     try:
-        at = datetime.fromisoformat(iso.replace("Z", "+00:00")) if iso else None
+        at = parse_time(iso) if iso else None
     except ValueError:
         return 0.0
     if at is None:

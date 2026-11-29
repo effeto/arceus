@@ -12,6 +12,7 @@ from pathlib import Path
 from arceus_runner import materials, media
 from arceus_runner.integrations import Comment, IssueDetails, IssueTracker, Repo
 from arceus_runner.replies import unattributed
+from arceus_runner.times import parse_time
 
 # Why the engine refused to start a task, by its exit code (engine/SERVER.md).
 CONTINUE = "/continue"  # a comment that starts with this, from someone allowed, resumes a failed task (_continuable)
@@ -105,7 +106,7 @@ def parse_ts(value: str | None) -> datetime | None:
     if not value:
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parse_time(value)
     except ValueError:
         return None
 

@@ -8,13 +8,13 @@ reach Grafana through Loki; this file is only the current picture.
 from __future__ import annotations
 
 import json
-from datetime import datetime
 from pathlib import Path
 
 from prometheus_client import CollectorRegistry, Gauge, start_http_server
 
 from arceus_runner import __version__
 from arceus_runner.db import RUN_UNDER_WAY
+from arceus_runner.times import parse_time
 
 HEALTH_VALUE = {"ok": 0, "warn": 1, "fail": 2}
 USAGE_FILES = {"claude": "usage.json", "codex": "codex-usage.json"}
@@ -189,4 +189,4 @@ class Metrics:
 
 
 def _epoch(iso: str) -> float:
-    return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+    return parse_time(iso).timestamp()

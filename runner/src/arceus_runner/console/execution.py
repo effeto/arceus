@@ -28,6 +28,7 @@ from arceus_runner.console import status
 from arceus_runner.console.status import Metrics
 from arceus_runner.db import ACTIVE_STATES, ReviewStore
 from arceus_runner.progress import NOT_AGENT_STAGES, WAITING_STATES
+from arceus_runner.times import parse_time
 
 # A ticket's key as it appears in an address: letters, digits and `-_.`, never a path. Anything else is not a task.
 KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -304,6 +305,6 @@ def limit_paused(task) -> bool:
     try:
         since = (json.loads(task.attempt_pause or "{}") or {}).get("since")
         started = task.attempt_started
-        return bool(since) and (not started or datetime.fromisoformat(since) >= datetime.fromisoformat(started))
+        return bool(since) and (not started or parse_time(since) >= parse_time(started))
     except (ValueError, AttributeError, TypeError):
         return False

@@ -19,6 +19,7 @@ from arceus_runner.console import status
 from arceus_runner.console.hostops import ACTIVE, FINAL, OPS
 from arceus_runner.console.store import ConsoleError
 from arceus_runner.console.web import Ctx, Gone, page
+from arceus_runner.times import parse_time
 
 SECTIONS = ("/operations/",)
 FRESH = 90  # seconds: host.json older than this means the executor is not answering
@@ -57,7 +58,7 @@ def host_state(ctx: Ctx) -> dict:
         return {"ok": False, "why": "the host's executor has not written anything yet: setup.sh's console phase "
                                     "installs it (arceus-ops units)"}
     try:
-        age = (datetime.now(UTC) - datetime.fromisoformat(data["at"])).total_seconds()
+        age = (datetime.now(UTC) - parse_time(data["at"])).total_seconds()
     except (KeyError, ValueError):
         age = 1e9
     if age > FRESH:

@@ -32,6 +32,7 @@ from arceus_runner.integrations import (
     Note,
     Repo,
 )
+from arceus_runner.times import parse_time
 
 PAGE = 100
 UPLOAD_TIMEOUT = 120  # seconds: a recording is megabytes, more than the usual read timeout allows
@@ -106,7 +107,7 @@ def _state(value: str | None) -> str:
 def _mr(d: dict) -> MergeRequest:
     closed = d.get("closed_at")
     return MergeRequest(iid=d["iid"], url=d.get("web_url") or "", state=_state(d.get("state")),
-                        closed_at_ms=int(datetime.fromisoformat(closed.replace("Z", "+00:00")).timestamp() * 1000)
+                        closed_at_ms=int(parse_time(closed).timestamp() * 1000)
                         if closed else None, target=d.get("target_branch") or "")
 
 

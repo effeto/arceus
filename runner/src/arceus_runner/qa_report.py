@@ -16,13 +16,13 @@ import html
 import re
 import threading
 from collections.abc import Callable
-from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from arceus_runner import media
 from arceus_runner.literals import spans
+from arceus_runner.times import parse_time
 
 HEADS = {"passed": "No problems found", "partial": "No problems in what was checked; some could not be checked",
          "found": None, "blocked": "Could not test",
@@ -217,7 +217,7 @@ def _when(iso: str | None, tz: ZoneInfo) -> str:
     if not iso:
         return ""
     try:
-        at = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(tz)
+        at = parse_time(iso).astimezone(tz)
     except ValueError:
         return iso
     return f"{at:%a %d %b %Y, %H:%M}"
@@ -225,8 +225,8 @@ def _when(iso: str | None, tz: ZoneInfo) -> str:
 
 def _took(start: str | None, end: str | None) -> str:
     try:
-        a = datetime.fromisoformat((start or "").replace("Z", "+00:00"))
-        b = datetime.fromisoformat((end or "").replace("Z", "+00:00"))
+        a = parse_time(start or "")
+        b = parse_time(end or "")
     except ValueError:
         return ""
     minutes = max(0, round((b - a).total_seconds() / 60))

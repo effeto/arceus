@@ -41,6 +41,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from arceus_runner.times import parse_time
+
 # operation -> (what the page calls it, the services it touches, who may ask: the console checks the role)
 OPS = {
     "restart-runner": ("Restart the runner", ["runner"], "ops.restart"),
@@ -782,7 +784,7 @@ def tick(host: Host) -> None:
 
 def _age(iso: str | None) -> float:
     try:
-        return (datetime.now(UTC) - datetime.fromisoformat(str(iso))).total_seconds()
+        return (datetime.now(UTC) - parse_time(iso)).total_seconds()
     except (TypeError, ValueError):
         return 1e9
 

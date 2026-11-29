@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from arceus_runner.times import parse_time
+
 ROLES = ("qa", "architect", "operator", "admin")
 # scrypt, from the standard library: about 50 ms and 32 MB per check, so a stolen database is slow to guess at.
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2**15, 8, 1
@@ -177,7 +179,7 @@ def iso(at: datetime) -> str:
 
 
 def parse_iso(value: str) -> datetime:
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parse_time(value)
 
 
 def normal_email(email: str) -> str:

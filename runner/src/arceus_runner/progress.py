@@ -32,6 +32,7 @@ from pathlib import Path
 
 from arceus_runner.db import ReviewStore
 from arceus_runner.events import EventLog
+from arceus_runner.times import parse_time
 
 NOTE_LIMIT = 300
 RECENT = 6
@@ -57,7 +58,7 @@ def _when(stamp: object) -> float | None:
     if not isinstance(stamp, str) or not stamp:
         return None
     try:
-        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+        return parse_time(stamp).timestamp()
     except ValueError:
         return None
 
