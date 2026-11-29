@@ -61,7 +61,6 @@ def _print_checks(checks: list[Check], as_json: bool) -> bool:
 def cmd_check(args) -> int:
     cfg, secrets = _load(args)
     checks = [Check("config", "ok", str(_config_path(args.config)))]
-    checks += [Check("config.retired", "warn", text) for text in cfg.retired]
     try:
         require_mode_ready(cfg, bulava_mod.probe(cfg.paths.bulava))
         checks.append(Check("config.mode", "ok", cfg.mode))
@@ -95,15 +94,9 @@ def models_check(cfg: Config, probe: bulava_mod.Probe) -> Check:
 
 def qa_check(cfg: Config) -> list[Check]:
     """Whether test runs of the platform can start: each scenario's instructions and when it runs (qa_scenarios.py),
-    as runner.db has them; before the runner made its database, the first scenario's file. And a `qa.schedule` still
-    written, which is read only once."""
+    as runner.db has them; before the runner made its database, the first scenario's file."""
     q = cfg.qa
     out = []
-    if q.schedule is not None:
-        out.append(Check("config.qa.schedule", "warn",
-                         "qa.schedule is read only once, when the runner first starts with test scenarios and gives it "
-                         "to the first one; each scenario has its own schedule now (the console's Test runs, or "
-                         "`arceus-runner qa scenario`). Remove this block"))
     if not q.enabled:
         return [Check("config.qa", "ok", "off"), *out]
     try:

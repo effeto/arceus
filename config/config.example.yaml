@@ -1,6 +1,5 @@
 # Runner settings for one project. Tokens go to secrets.env, not here. Unknown keys are errors.
-# Check with: arceus-runner check. It also warns about keys an older file still has that do nothing now
-# (schedule.repo_sync, limits.in_progress_alert_after): they load, and can be removed.
+# Check with: arceus-runner check.
 
 project: acme-shop                     # for logs, metrics, dashboards (a-z, 0-9, -)
 

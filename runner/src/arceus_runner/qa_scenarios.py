@@ -12,8 +12,6 @@ schedule. "Smoke" on weekdays at 07:00, "Regression" on Saturday at 02:00, "Paym
   that same scenario is queued or under way is skipped; a run of another scenario does not stop it being queued.
 - **Deleted.** A deleted scenario queues nothing more. Its row stays (`deleted_at`), so its runs keep its name; a run
   of it still queued when it was deleted closes without starting, and one under way finishes by what it was given.
-- **Upgrading.** The migration makes scenario 1, "Main", reading `qa.instructions`. The first time the runner starts
-  with scenarios it gives `qa.schedule` to that scenario (`adopt_config`), once; after that `qa.schedule` is not read.
 """
 
 from __future__ import annotations
@@ -30,7 +28,6 @@ from arceus_runner.db import QaScenario, ReviewStore
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 DAY_WORDS = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri", "sat": "Sat", "sun": "Sun"}
 MAX_NAME = 60
-ADOPTED = "qa.schedule_adopted"  # runner_state: qa.schedule was given to scenario 1 (or there was none to give)
 _TIME = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 
@@ -143,20 +140,3 @@ def create(store: ReviewStore, qa, name: str, days: list[str], at: str, by: str)
     if name_taken(store, name):
         raise Invalid(f"A scenario named “{name}” exists already.")
     return store.add_scenario(name, days_json, at_value, on, by)
-
-
-def adopt_config(store: ReviewStore, qa) -> None:
-    """Give `qa.schedule` to scenario 1 the first time the runner starts with scenarios; once, also after a crash.
-    A scenario 1 someone changed already (in the console, before the runner got here) keeps what they set."""
-    with store.transaction():
-        if store.state(ADOPTED) is not None:
-            return
-        given = None
-        first = store.scenario(1)
-        s = qa.schedule
-        if s is not None and first is not None and not first.own_file and first.deleted_at is None \
-                and first.version == 1:
-            store.update_scenario(1, 1, "config.yaml", days=json.dumps([d for d in DAYS if d in s.days]),
-                                  at=f"{s.at:%H:%M}", scheduled=True)
-            given = {"days": list(s.days), "at": f"{s.at:%H:%M}"}
-        store.set_state(ADOPTED, {"schedule": given})

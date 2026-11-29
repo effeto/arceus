@@ -846,9 +846,17 @@ def test_grafana_sees_the_agent_testing(w):
 
 # -- the schedule -------------------------------------------------------------------------------------
 
+def scheduled_world(tmp_path, days: list[str], at: str) -> World:
+    """The first scenario set to run by itself, as the console sets it."""
+    w = world(tmp_path)
+    with w.store.transaction():
+        w.store.update_scenario(1, w.store.scenario(1).version, "q", days=json.dumps(days), at=at, scheduled=True)
+    return w
+
+
 def test_the_schedule_queues_its_time_once(tmp_path):
     # NOW is Tuesday 2026-10-20 07:00 UTC, 10:00 in Kyiv.
-    w = world(tmp_path, schedule={"days": ["tue"], "at": "09:30"})
+    w = scheduled_world(tmp_path, ["tue"], "09:30")
     try:
         w.tick()
         [run] = w.store.runs("qa")
@@ -864,7 +872,7 @@ def test_the_schedule_queues_its_time_once(tmp_path):
 
 
 def test_a_scheduled_time_missed_by_more_than_an_hour_is_not_made_up(tmp_path):
-    w = world(tmp_path, schedule={"days": ["tue"], "at": "08:00"})
+    w = scheduled_world(tmp_path, ["tue"], "08:00")
     try:
         w.tick()
         assert w.store.runs("qa") == []
@@ -941,23 +949,6 @@ def test_a_scenario_made_while_the_runner_runs_is_scheduled_on_its_next_pass(tmp
         w.tick()
         [run] = w.store.runs("qa")
         assert run.scenario == smoke and run.source == "schedule"
-    finally:
-        w.close()
-
-
-def test_qa_schedule_moves_to_the_first_scenario_once_and_a_change_made_after_stays(tmp_path):
-    w = world(tmp_path, schedule={"days": ["mon", "tue"], "at": "09:30"})
-    try:
-        first = w.store.scenario(1)
-        assert (json.loads(first.days), first.at, first.scheduled) == (["mon", "tue"], "09:30", 1)
-        with w.store.transaction():
-            w.store.update_scenario(1, first.version, "q", scheduled=False)
-        w.restart()
-        w.tick()
-        assert w.store.scenario(1).scheduled == 0  # not given qa.schedule again
-        assert w.store.runs("qa") == []
-        [warn] = [c for c in qa_check(w.cfg) if c.name == "config.qa.schedule"]
-        assert warn.status == "warn" and "Remove this block" in warn.detail
     finally:
         w.close()
 

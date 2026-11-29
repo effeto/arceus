@@ -1745,18 +1745,6 @@ def test_uncommitted_work_on_the_tasks_own_branch_does_not_hold_its_follow_up(w)
     assert (w.repo / "wip.txt").exists()
 
 
-def test_the_engine_never_gets_claude_check_settings_not_even_from_bulava_env(w):
-    """Bulava 1.19.2 removed the Claude checks before Codex: a dispatch names none, and the event says
-    nothing of them."""
-    (w.tmp / "bulava.env").write_text("CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-test\nSUPERVISOR_CLAUDE_CHECKS=1\n"
-                                      "SUPERVISOR_CLAUDE_CHECKS_ROUNDS=5\n")
-    take(w)
-    [d] = w.calls("dispatch")
-    assert not [k for k in d["env"] if k.startswith("SUPERVISOR_CLAUDE_CHECKS")]
-    [e] = w.events_named("task_dispatched")
-    assert not [k for k in e if k.startswith("claude_checks")]
-
-
 def test_a_check_failure_from_an_older_engine_still_fails_the_task(w):
     """A task started on 1.19.1 can still end with its gate's "independent check failed". That path is
     gone from the runner: it reads as a stop of the review, never as a pass, and nothing is published."""

@@ -20,7 +20,6 @@ from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
-    PrivateAttr,
     Field,
     ValidationError,
     field_validator,
@@ -50,54 +49,8 @@ Weekday = Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 
 
-# Keys an earlier layout used. They are refused by name, so the error says what to do with them.
-_GONE = {
-    "repo_field": "the agent works across all repositories of the code host's group; remove this line",
-    "repo_map": "the agent works across all repositories of the code host's group; remove this block",
-    "multi_repo_tasks": "every task can change any repository of the group now; remove this line",
-    "default_repo": "a session no longer starts in one repository: it starts in the workspace folder, "
-                    "and the agent picks the repositories the ticket needs; remove this line",
-    "ci_build_jobs": "CI jobs are set per repository now: move the list to review_agent.repos.<path>.ci_build_jobs",
-    "ci_test_jobs": "CI jobs are set per repository now: move the list to review_agent.repos.<path>.ci_test_jobs",
-    "claude_checks": "Bulava 1.19.2 removed the Claude checks before Codex, Codex alone reviews the work; "
-                     "remove this block",
-}
-
-
-def _refuse_gone(section: str):
-    def check(cls, data):
-        if isinstance(data, dict):
-            found = [f"{section}.{key} is no longer used: {_GONE[key]}" for key in _GONE if key in data]
-            if found:
-                raise ValueError("; ".join(found))
-        return data
-    return model_validator(mode="before")(classmethod(check))
-
-
-# Keys that once had a meaning and never did anything. They load, so an older config.yaml keeps working, and
-# `arceus-runner check` warns about each one still written (Config.retired); any other unknown key is still an error.
-_RETIRED = {
-    "repo_sync": "it never did anything: repositories are fetched when a task needs them; remove this line",
-    "in_progress_alert_after": "it never did anything: a task with no verdict fails after attempt_timeout; "
-                               "remove this line",
-}
-
-
-def _accept_retired(section: str, keys: tuple[str, ...]):
-    def accept(cls, data, handler):
-        found = ()
-        if isinstance(data, dict):
-            found = tuple(f"{section}.{k} is no longer used: {_RETIRED[k]}" for k in keys if k in data)
-            data = {k: v for k, v in data.items() if k not in keys}
-        model = handler(data)
-        model._retired = found
-        return model
-    return model_validator(mode="wrap")(classmethod(accept))
-
-
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
-    _retired: tuple[str, ...] = PrivateAttr(())
 
 
 def _env_name(v: str | None) -> str | None:
@@ -200,7 +153,6 @@ class IssueTrackerConfig(Strict):
     states: TrackerStates
     progress_comment: bool = True
 
-    _gone = _refuse_gone("tracker")
     _check_env = field_validator("token_env")(_env_name)
 
     @model_validator(mode="after")
@@ -267,7 +219,6 @@ class CodeHostConfig(Strict):
     mr_label: str = "agent"
     approver: Approver | None = None  # review_agent: who approves; without it the review only comments
 
-    _gone = _refuse_gone("code_host")
     _check_env = field_validator("token_env")(_env_name)
 
     @field_validator("branch_prefix")
@@ -375,7 +326,6 @@ class Schedule(Strict):
     progress_comment_every: Duration = timedelta(minutes=5)
     review_debounce: Duration = timedelta(minutes=5)
 
-    _accept_old = _accept_retired("schedule", ("repo_sync",))
 
     @model_validator(mode="after")
     def _not_too_often(self) -> Schedule:
@@ -431,7 +381,6 @@ class Limits(Strict):
     # How long after a failure a `/continue` comment on the ticket still resumes the task.
     continue_window: Duration = timedelta(days=14)
 
-    _accept_old = _accept_retired("limits", ("in_progress_alert_after",))
 
 
 class HealthConfig(Strict):
@@ -456,7 +405,6 @@ ExpandedPath = Annotated[Path, BeforeValidator(_expand)]
 
 
 class BulavaConfig(Strict):
-    _gone = _refuse_gone("bulava")
     # The agent's fallback language for its reports, commits and MR summary. Bulava follows the
     # language of each message first; this applies when a message has none of its own.
     report_language: str = Field(default="English", min_length=2)
@@ -586,7 +534,6 @@ class ReviewAgentConfig(Strict):
     # matches needs both, from the reviewer.
     repos: dict[str, RepoChecks] = {}
 
-    _gone = _refuse_gone("review_agent")
 
     @field_validator("command")
     @classmethod
@@ -638,9 +585,6 @@ class QaConfig(Strict):
     # repository at its default branch that borrows the clone's objects (git clone --shared), and works beside a ticket.
     # None: runs share the workspace and take turns with tickets.
     workspace: ExpandedPath | None = None
-    # Read once: the first time the runner starts with scenarios it gives this schedule to the first scenario, and
-    # from then on each scenario's own schedule is the one that counts. `arceus-runner check` asks to remove it.
-    schedule: RunSchedule | None = None
     max_scenarios: int = Field(default=20, ge=1, le=100)  # scenarios that exist at once, deleted ones not counted
     timeout: Duration = timedelta(hours=8)  # the run's own; past it the run is stopped and reported as unfinished
     # How much of the agent's report one run keeps. They guard the report page and the disk against an agent that
@@ -1022,11 +966,6 @@ class Config(Strict):
     assistant: AssistantConfig = AssistantConfig()
     metrics: MetricsConfig = MetricsConfig()
     paths: Paths = Paths()
-
-    @property
-    def retired(self) -> list[str]:
-        """Keys config.yaml still writes that no longer do anything, each with what to do about it."""
-        return [*self.schedule._retired, *self.limits._retired]
 
     _tracker = field_validator("tracker", mode="wrap")(_provider_section("issue tracker", "youtrack", "tracker_type"))
     _code_host = field_validator("code_host", mode="wrap")(_provider_section("code host", "gitlab", "code_host_type"))

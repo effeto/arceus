@@ -82,11 +82,6 @@ def test_cross_field_rules(tmp_path):
         load_config(write(tmp_path, raw))
 
     raw = example_raw()
-    raw["code_host"]["default_repo"] = "acme-theme"  # gone: the session starts in the workspace folder
-    with pytest.raises(ConfigError, match="code_host.default_repo is no longer used: .*remove this line"):
-        load_config(write(tmp_path, raw))
-
-    raw = example_raw()
     raw["schedule"]["working_hours"]["from"] = "20:00"
     with pytest.raises(ConfigError, match="'from' must be earlier than 'to'"):
         load_config(write(tmp_path, raw))
@@ -188,23 +183,11 @@ def test_token_variable_names_need_no_config(tmp_path):
     assert load_secrets(cfg, environ={}).tracker == "a1"
 
 
-def test_an_older_config_naming_token_env_still_loads(tmp_path):
+def test_a_token_env_of_its_own_name_is_read_from_secrets(tmp_path):
     raw = example_raw()
     raw["tracker"]["token_env"] = "YT_BOT"
     raw["paths"] = {"secrets": str(write_secrets(tmp_path, "YT_BOT=a1\nGITLAB_TOKEN=g1\n" + SLACK_HOOK))}
     assert load_secrets(load_config(write(tmp_path, raw)), environ={}).tracker == "a1"
-
-
-def test_repository_mapping_keys_are_refused_with_what_to_do(tmp_path):
-    raw = example_raw()
-    raw["tracker"]["repo_field"] = "Repository"
-    raw["tracker"]["repo_map"] = {"Platform": "acme-platform"}
-    raw["bulava"]["multi_repo_tasks"] = False
-    with pytest.raises(ConfigError) as e:
-        load_config(write(tmp_path, raw))
-    text = "\n".join(e.value.problems)
-    assert "tracker.repo_field is no longer used: the agent works across all repositories" in text
-    assert "bulava.multi_repo_tasks is no longer used" in text
 
 
 def test_chosen_models_become_the_engine_variables(tmp_path):
@@ -260,22 +243,6 @@ def test_a_chosen_model_needs_an_engine_that_takes_it(tmp_path, monkeypatch):
     assert new.missing_for_models() == [] and models_check(cfg, new).status == "ok"
 
 
-def test_the_claude_checks_bulava_removed_are_refused_by_name(tmp_path):
-    """Bulava 1.19.2 removed the Claude checks before Codex. A config.yaml that still sets them is told
-    to delete the block, not that it has a typo; any other unknown key stays a typo."""
-    raw = example_raw()
-    raw["bulava"]["claude_checks"] = {"enabled": True, "rounds": 1}
-    with pytest.raises(ConfigError) as e:
-        load_config(write(tmp_path, raw))
-    [problem] = e.value.problems
-    assert "bulava.claude_checks is no longer used" in problem and "remove this block" in problem
-    raw = example_raw()
-    raw["bulava"]["claude_check"] = {"enabled": True}
-    with pytest.raises(ConfigError) as e:
-        load_config(write(tmp_path, raw))
-    assert e.value.problems == ["bulava.claude_check: unknown key (typo?)"]
-
-
 def test_the_engine_is_given_no_claude_check_settings(tmp_path):
     """Nothing the runner starts the engine with names the removed checks, a bulava.env that still has
     them included: only the tokens and the proxy pass from there."""
@@ -291,9 +258,7 @@ def test_the_engine_is_given_no_claude_check_settings(tmp_path):
     assert not [k for k in env if k.startswith("SUPERVISOR_CLAUDE_CHECKS")], sorted(env)
 
 
-def test_an_engine_that_still_runs_claude_checks_is_a_warning(tmp_path):
-    """Bulava 1.19.2 reads its removed checks as ok and removed. An engine that says they are on is
-    older than the pinned one and would still run them before Codex."""
+def test_the_engines_own_checks_are_shown_with_their_status(tmp_path):
     from types import SimpleNamespace
     from arceus_runner.health import engine_doctor
     cfg = load_config(EXAMPLE)
@@ -302,18 +267,12 @@ def test_an_engine_that_still_runs_claude_checks_is_a_warning(tmp_path):
         engine = SimpleNamespace(cfg=cfg, doctor=lambda: {"checks": list(rows)})
         return {c.name: c for c in engine_doctor(engine)}
 
-    removed = {"name": "engine.claude_checks", "status": "ok", "detail": {"enabled": False, "removed": True}}
-    c = doctor(removed)["bulava.engine.claude_checks"]
-    assert c.status == "ok" and "removed" in c.detail
-    old = {"name": "engine.claude_checks", "status": "ok",
-           "detail": {"enabled": True, "list": ["code", "security"], "min_severity": "high", "rounds": "1",
-                      "required": False}}
-    c = doctor(old)["bulava.engine.claude_checks"]
-    assert c.status == "warn" and "install the pinned one (setup.sh)" in c.detail
-    failing = {**removed, "status": "fail"}
-    assert doctor(failing)["bulava.engine.claude_checks"].status == "fail"
-    unknown = {**removed, "status": "unexpected"}                                          # a status not understood
-    assert doctor(unknown)["bulava.engine.claude_checks"].status == "warn"
+    team = {"name": "engine.review_team", "status": "ok", "detail": {"members": ["contract", "security", "state"]}}
+    c = doctor(team)["bulava.engine.review_team"]
+    assert c.status == "ok" and "contract" in c.detail
+    assert doctor({**team, "status": "fail"})["bulava.engine.review_team"].status == "fail"
+    assert doctor({**team, "status": "unexpected"})["bulava.engine.review_team"].status == "warn"  # not understood
+    assert doctor()["bulava.doctor"].status == "warn"
 
 
 def test_a_service_that_would_not_come_back_after_a_reboot_is_named(monkeypatch):
@@ -349,33 +308,12 @@ def test_slack_notify_idle_repeat_is_no_longer_a_setting(tmp_path):
     assert e.value.problems == ["slack.notify.idle_repeat: unknown key (typo?)"]
 
 
-def test_keys_that_never_did_anything_load_with_a_warning_from_check(tmp_path, capsys):
+@pytest.mark.parametrize("section, key", [("schedule", "repo_synk"), ("schedule", "repo_sync"),
+                                          ("code_host", "default_repo"), ("bulava", "claude_checks")])
+def test_a_key_the_runner_does_not_know_is_an_error(tmp_path, section, key):
     raw = example_raw()
-    raw["schedule"]["repo_sync"] = "24h"
-    raw["limits"]["in_progress_alert_after"] = "6h"
-    raw["paths"] = {"secrets": str(write_secrets(tmp_path, "YOUTRACK_TOKEN=a\nGITLAB_TOKEN=b\n" + SLACK_HOOK))}
-    path = write(tmp_path, raw)
-    cfg = load_config(path)
-    assert cfg.retired == [
-        "schedule.repo_sync is no longer used: it never did anything: repositories are fetched when a task needs "
-        "them; remove this line",
-        "limits.in_progress_alert_after is no longer used: it never did anything: a task with no verdict fails "
-        "after attempt_timeout; remove this line"]
-    assert main(["--config", str(path), "check", "--offline"]) == EXIT_OK
-    out = capsys.readouterr().out
-    assert "[WARN] config.retired: schedule.repo_sync is no longer used" in out
-    assert "[WARN] config.retired: limits.in_progress_alert_after is no longer used" in out
-    from arceus_runner.console.settings_form import flatten, sections
-    shown = {f.name for _, fields in sections(cfg, path.read_text()) for f in flatten(fields)}
-    assert "schedule.poll_working" in shown
-    assert not shown & {"schedule.repo_sync", "limits.in_progress_alert_after"}
-
-
-def test_a_config_without_the_retired_keys_has_no_warning_and_a_typo_is_still_an_error(tmp_path, capsys):
-    assert load_config(write(tmp_path, example_raw())).retired == []
-    raw = example_raw()
-    raw["schedule"]["repo_synk"] = "24h"
-    with pytest.raises(ConfigError, match="repo_synk"):
+    raw[section][key] = "24h"
+    with pytest.raises(ConfigError, match=f"{section}.{key}: unknown key"):
         load_config(write(tmp_path, raw))
 
 

@@ -427,7 +427,7 @@ MIGRATIONS.append(
 
 
 MIGRATIONS.append(
-    # 19: test runs of the whole platform (qa.py), queued by `arceus-runner qa run` or qa.schedule. One row per run,
+    # 19: test runs of the whole platform (qa.py), queued by `arceus-runner qa run` or a scenario's schedule. One row per run,
     # also the engine task that does it (`id`, qa-<n>). While it is preparing, running or restoring, it holds the
     # shared workspace. `slot` is the scheduled time a run was queued for, so a restart never queues it twice;
     # `stop_requested` is set by `arceus-runner qa stop` and acted on by the runner.
@@ -577,8 +577,7 @@ MIGRATIONS.append(
 MIGRATIONS.append(
     # 25: test scenarios (qa_scenarios.py): any number of named test runs, each with its own instructions file and its
     # own schedule, kept here so that one made in the web console is scheduled on the runner's next pass, without a
-    # restart. Scenario 1 is the one test runs had before, reading `qa.instructions` (`own_file` 0); the runner gives
-    # it `qa.schedule` once (qa_scenarios.adopt_config). A deleted scenario keeps its row (`deleted_at`), so its past
+    # restart. Scenario 1 is the one test runs had before, reading `qa.instructions` (`own_file` 0). A deleted scenario keeps its row (`deleted_at`), so its past
     # runs still name it. `version` goes up on every change: a save made from a page opened before is refused.
     # `agent_runs.scenario` is the scenario a test run is of (0 for an architecture review), and the scheduled time
     # is unique per scenario, so two scenarios set for the same minute are both queued. A test run must name its

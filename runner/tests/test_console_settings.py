@@ -274,16 +274,6 @@ def test_a_change_setup_applies_is_told_apart(w):
     assert not sf.needs_setup(text, yaml.safe_dump(raw))
 
 
-def test_the_engine_section_has_no_claude_checks(w):
-    """Bulava 1.19.2 removed them: a save from the form must never write the block back."""
-    admin = signed_in(w.settings, "owner@example.com")
-    page = admin.get("/settings/bulava/").text
-    assert "claude_checks" not in page and "bulava.claude_checks" not in dict(form_values(page))
-    r = change(admin, "bulava", **{"bulava.start_handshake_wait": "45s"})
-    assert save_preview(admin, r.text).status_code == 303
-    assert "claude_checks" not in w.config.read_text()
-
-
 def test_a_map_is_edited_as_yaml_in_place(w):
     admin = signed_in(w.settings, "owner@example.com")
     r = change(admin, "review_agent", **{"review_agent.repos": "services/api:\n  tests: none\n"})
@@ -327,9 +317,9 @@ def test_secrets_are_never_shown(w, tmp_path):
         assert "glpat-very-secret" not in admin.get(path).text
 
 
-def test_the_layout_before_tracker_and_code_host_is_refused_like_any_broken_config(w):
+def test_a_config_the_runner_would_refuse_is_never_saved(w):
     original = w.config.read_text()
-    old = original.replace("\ntracker:", "\nyoutrack:").replace("\ncode_host:", "\ngitlab:")
+    old = original.replace("\ntracker:", "\ntrackr:").replace("\ncode_host:", "\ncodehost:")
     assert old != original
     admin = signed_in(w.settings, "owner@example.com")
     with ConsoleStore(w.settings.db_path) as cs:
@@ -337,7 +327,7 @@ def test_the_layout_before_tracker_and_code_host_is_refused_like_any_broken_conf
     page = admin.get("/settings/yaml/").text
     sha = re.search(r'name="sha" value="([^"]+)"', page).group(1)
     r = admin.post("/settings/yaml/", data={"csrf": csrf_of(page), "sha": sha, "text": old})
-    assert "The runner would refuse" in r.text  # tracker.type and code_host.type are gone: locked, and required
+    assert "The runner would refuse" in r.text  # tracker and code_host are required, the misspelt keys unknown
     assert "Save config.yaml" not in r.text
     r = admin.post("/settings/save", data={"csrf": csrf_of(page), "sha": sha, "origin": "/settings/yaml/",
                                            "text": old})
@@ -348,7 +338,7 @@ def test_the_layout_before_tracker_and_code_host_is_refused_like_any_broken_conf
     # A file already written that way is a config that does not load, nothing else.
     w.config.write_text(old)
     page = admin.get("/settings/").text
-    assert "config.yaml does not load" in page and "youtrack: unknown key" in page
+    assert "config.yaml does not load" in page and "trackr: unknown key" in page
     assert "older layout" not in page
 
 

@@ -496,7 +496,6 @@ class QaAgent(WorkspaceRun):
 
     def __init__(self, delivery):
         super().__init__(delivery, delivery.cfg.qa)
-        qa_scenarios.adopt_config(self.store, self.c)
 
     def _folder(self) -> Path | None:
         """qa.workspace: test runs work there, beside a ticket, and tickets never wait for them."""

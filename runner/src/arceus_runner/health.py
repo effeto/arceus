@@ -63,10 +63,7 @@ def bulava(probe: Probe) -> Check:
 
 def engine_doctor(engine: Engine) -> list[Check]:
     """The engine's own health, with the environment the runner gives it: Claude and Codex
-    signed in as this user, hooks installed, usage readings, the browser.
-
-    Bulava 1.19.2 removed the Claude checks before Codex and reads them as `ok`, `removed`. An engine
-    that still says they are on is older than the pinned one and would run them: a warning."""
+    signed in as this user, hooks installed, usage readings, the browser."""
     try:
         report = engine.doctor()
     except EngineError as e:
@@ -76,10 +73,6 @@ def engine_doctor(engine: Engine) -> list[Check]:
     for c in checks:
         status = c.get("status") if c.get("status") in ("ok", "warn", "fail") else "warn"
         detail = c.get("detail")
-        if c.get("name") == "engine.claude_checks" and isinstance(detail, dict) and detail.get("enabled") is True:
-            out.append(Check("bulava.engine.claude_checks", "warn", "the engine still runs the Claude checks "
-                                                                    "before Codex: install the pinned one (setup.sh)"))
-            continue
         out.append(Check(f"bulava.{c.get('name')}", status,
                          detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)[:300]))
     return out or [Check("bulava.doctor", "warn", "doctor returned no checks")]

@@ -4,7 +4,7 @@ Besides Codex there is one more review: a code review a person asks for on the t
 
 ## Codex alone before the merge request
 
-Codex is the only reviewer before a merge request is opened. On a server it reviews with a team of three (contract, security, state); `doctor` shows its members in `bulava.engine.review_team`. There is no separate Claude check: a `config.yaml` with a `bulava.claude_checks` block is refused by name, and `doctor` warns in `bulava.engine.claude_checks` when the installed engine says it runs one (run `sudo ./setup.sh`). The incoming text screen ([security.md](security.md)) is separate from the review.
+Codex is the only reviewer before a merge request is opened. On a server it reviews with a team of three (contract, security, state); `doctor` shows its members in `bulava.engine.review_team`. The incoming text screen ([security.md](security.md)) is separate from the review.
 
 **Start handshake.** The engine rolls a start back when the new session's hooks do not confirm it in time (5 s in the engine), which fails the ticket. A cold Claude on a busy machine is slower, so the runner passes `bulava.start_handshake_wait` (30 s by default, 5 s–2 m).
 
