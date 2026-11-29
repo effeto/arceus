@@ -77,7 +77,7 @@ browser ─https─▶ console nginx ─ /assistant/ ─▶ auth_request /_conso
   turn answers (the server hands their ids to her tools), and `call_expert` sends the `expert` a Slack message. Everyone else gets a note only they see. Every message is written down before Slack is told it
   arrived, so a resend or a restart never loses or repeats it; messages sent while she is answering are answered
   together. 👀 goes on the message at once and comes off with her answer. Ticket drafts come as cards with
-  "Create ticket" / "Dismiss"; the button checks who pressed it and makes the ticket once, from the draft as it was when pressed; an edit saved meanwhile stays in the draft. Conversations from Slack
+  "Create ticket" / "Dismiss"; the button checks who pressed it and makes the ticket once. Conversations from Slack
   are read-only in the web chat. Tokens: `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN` in `assistant.env` (600), read by
   the server only, never put in its environment, denied to Claude.
 
