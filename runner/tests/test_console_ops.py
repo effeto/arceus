@@ -10,7 +10,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-import yaml
 
 from arceus_runner.console import hostops
 from arceus_runner.console.hostops import Host, Ledger
@@ -460,15 +459,10 @@ pytest.importorskip("starlette")
 
 @pytest.fixture
 def pages(tmp_path):
-    from arceus_runner.console.web import Settings
     from arceus_runner.db import ReviewStore
-    from tests.conftest import example_raw
-    from tests.test_console_auth import make_admin
-    raw = example_raw()
-    raw["paths"] = {"db": str(tmp_path / "runner.db"), "secrets": str(tmp_path / "secrets.env")}
-    config = tmp_path / "config.yaml"
-    config.write_text(yaml.safe_dump(raw))
-    s = Settings(config_path=config, db_path=tmp_path / "console" / "console.db", ops_dir=tmp_path / "console" / "ops")
+    from tests.test_console_auth import console_raw, console_settings, make_admin
+    raw = console_raw(tmp_path)
+    s = console_settings(tmp_path, raw, ops_dir=tmp_path / "console" / "ops")
     make_admin(s)
     ReviewStore(tmp_path / "runner.db").close()
     (s.ops_dir / "runs").mkdir(parents=True)

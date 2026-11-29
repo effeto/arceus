@@ -23,12 +23,9 @@ from prometheus_client import generate_latest  # noqa: E402
 from arceus_runner.console import execution as ex  # noqa: E402
 from arceus_runner.console import status  # noqa: E402
 from arceus_runner.console.store import ConsoleStore  # noqa: E402
-from arceus_runner.console.web import Settings  # noqa: E402
 from arceus_runner.db import ReviewStore  # noqa: E402
 from arceus_runner.metrics import Metrics  # noqa: E402
-
-from tests.conftest import example_raw  # noqa: E402
-from tests.test_console_auth import client, make_admin, signed_in  # noqa: E402
+from tests.test_console_auth import client, console_raw, console_settings, make_admin, signed_in  # noqa: E402
 from tests.test_console_qa import person  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("cheap_passwords")  # see conftest
@@ -38,16 +35,12 @@ ISSUE = "https://youtrack.example.com/issue/"
 
 @pytest.fixture
 def w(tmp_path: Path, monkeypatch):
-    raw = example_raw()
-    raw["paths"] = {"db": str(tmp_path / "runner.db"), "secrets": str(tmp_path / "secrets.env"),
-                    "events": str(tmp_path / "events.jsonl")}
+    raw = console_raw(tmp_path, events=str(tmp_path / "events.jsonl"))
     raw["mode"] = "live"
     raw["qa"] = {"enabled": True, "reports": str(tmp_path / "qa"), "instructions": str(tmp_path / "qa.md")}
     raw["architect"] = {"enabled": True}
     raw["secops"] = {"reports": str(tmp_path / "secops")}
-    config = tmp_path / "config.yaml"
-    config.write_text(yaml.safe_dump(raw))
-    settings = Settings(config_path=config, db_path=tmp_path / "console" / "console.db")
+    settings = console_settings(tmp_path, raw)
     make_admin(settings)
 
     class World:

@@ -8,8 +8,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/../bulava-source.sh"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-fails=0
-check() { if eval "$2"; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); fi; }
+. "$HERE/lib.sh"
 g() { git -c user.name=t -c user.email=t@t -c init.defaultBranch=factory "$@"; }
 
 # Upstream with an engine at commit OLD.
@@ -60,4 +59,4 @@ if [ "${1:-}" = --live ]; then
     'grep -q -- "--report-criteria)" "$T/live/engine/bin/dispatch.sh" && grep -q -- "--report-at-limit)" "$T/live/engine/bin/dispatch.sh"'
 fi
 
-[ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
+finish

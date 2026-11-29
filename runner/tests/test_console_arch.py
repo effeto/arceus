@@ -15,12 +15,10 @@ from starlette.testclient import TestClient  # noqa: E402
 
 from arceus_runner.config import load_config  # noqa: E402
 from arceus_runner.console.store import ConsoleStore  # noqa: E402
-from arceus_runner.console.web import Settings, create_app  # noqa: E402
+from arceus_runner.console.web import create_app  # noqa: E402
 from arceus_runner.db import ReviewStore  # noqa: E402
 from arceus_runner.workspace_run import report_address  # noqa: E402
-
-from tests.conftest import example_raw  # noqa: E402
-from tests.test_console_auth import csrf_of, make_admin, post, signed_in  # noqa: E402
+from tests.test_console_auth import console_raw, console_settings, csrf_of, make_admin, post, signed_in  # noqa: E402
 from tests.test_console_qa import person  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("cheap_passwords")  # see conftest
@@ -33,13 +31,11 @@ FINDING = {"title": "Refunds retry with a wrapper of their own", "lens": "cohere
 
 @pytest.fixture
 def w(tmp_path: Path):
-    raw = example_raw()
-    raw["paths"] = {"db": str(tmp_path / "runner.db"), "secrets": str(tmp_path / "secrets.env")}
+    raw = console_raw(tmp_path)
     raw["architect"] = {"enabled": True, "reports": str(tmp_path / "arch"),
                         "instructions": str(tmp_path / "arch-instructions.md")}
-    config = tmp_path / "config.yaml"
-    config.write_text(yaml.safe_dump(raw))
-    settings = Settings(config_path=config, db_path=tmp_path / "console" / "console.db")
+    settings = console_settings(tmp_path, raw)
+    config = settings.config_path
     make_admin(settings)
     s = ReviewStore(tmp_path / "runner.db")
     run = s.add_run("arch", "command", "ai")

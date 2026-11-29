@@ -6,7 +6,6 @@ from pathlib import Path
 
 import httpx
 import pytest
-import yaml
 
 from arceus_runner.config import Config, Secrets, load_yaml
 from arceus_runner.checks import Check
@@ -85,9 +84,17 @@ def nothing_from_this_machine(monkeypatch):
     machine_free(monkeypatch)
 
 
+@pytest.fixture(autouse=True)
+def no_real_tools(monkeypatch):
+    """Every CLI the health checks look for is there, and the engine's folder (a temp folder this user owns; on a
+    server /opt/bulava is root's) is not writable by the runner. A test about either says otherwise itself."""
+    monkeypatch.setattr("arceus_runner.health.shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr("arceus_runner.bulava._writable_by_us", lambda root: [])
+
+
 def machine_free(mp: pytest.MonkeyPatch, tools: bool = False) -> None:
     """What nothing_from_this_machine does, for a fixture wider than one test (it has no function's monkeypatch).
-    `tools`: also what the World tests' no_real_tools does."""
+    `tools`: also what no_real_tools does."""
     mp.setattr("arceus_runner.health.autostart", lambda: [])
     # Nor its free disk: a full CI runner or laptop would stop new tasks in tests that are not about it.
     mp.setattr("arceus_runner.health.disk", lambda cfg: Check("disk_free", "ok", "50% free (100 GB)"))
@@ -111,3 +118,12 @@ def cheap_passwords(monkeypatch):
     (test_console_auth.py), not theirs. A stored hash names its own cost, so these still check passwords for real."""
     from arceus_runner.console import store
     monkeypatch.setattr(store, "SCRYPT_N", 2 ** 4)
+
+
+@pytest.fixture
+def w(tmp_path, secrets):
+    """A World (tests/harness.py) of the example config, closed after the test. A module that needs other settings
+    has a `w` of its own."""
+    from .harness import World
+    with World(tmp_path, secrets) as world:
+        yield world

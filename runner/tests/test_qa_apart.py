@@ -22,8 +22,9 @@ from arceus_runner.console import runs as console_runs
 from arceus_runner.console import views_tasks
 from arceus_runner.progress import tool_target
 
-from .test_delivery import example_raw, git, take
-from .test_qa import (PNG, RID, WHOLE, accepted_with_notes, dispatches, finish, no_real_tools,  # noqa: F401 (autouse)
+from .harness import git, take
+from .conftest import example_raw
+from .test_qa import (PNG, RID, WHOLE, accepted_with_notes, dispatches, finish,
                       scenario, world)
 
 
@@ -37,8 +38,7 @@ def apart_world(tmp_path):
 def w(tmp_path):
     w = apart_world(tmp_path)
     yield w
-    w.events.close()
-    w.store.close()
+    w.close()
 
 
 def qa_root(w) -> Path:
@@ -401,8 +401,7 @@ def test_a_folder_that_holds_someone_elses_files_is_never_used(tmp_path):
         assert (root / "notes.md").read_text() == "mine\n" and not (root / FOLDER_MARK).exists()
         assert dispatches(w) == [] and refs(w, w.cfg.paths.workspace / "acme-platform") == ""
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_an_empty_folder_becomes_the_runners_and_stays_so(w):
@@ -657,8 +656,7 @@ def test_stopping_a_worker_ends_its_own_tmux_session_and_no_other(tmp_path):
         if (socket_dir / f"tmux-{os.getuid()}" / label).exists():  # only the server this test made
             tmux("kill-server")
         shutil.rmtree(socket_dir, ignore_errors=True)
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_a_retry_whose_preparation_crosses_the_deadline_is_never_dispatched(w, monkeypatch):
@@ -885,8 +883,7 @@ def test_a_link_given_as_the_folder_is_refused_and_what_it_leads_to_is_left_alon
         assert (target / "acme-platform" / "keep.txt").read_text() == "not the runner's\n"
         assert not (target / FOLDER_MARK).exists() and dispatches(w) == []
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_a_folder_replaced_before_putting_back_is_left_alone_and_the_refs_still_go(w):
@@ -981,8 +978,7 @@ def test_the_runner_asks_the_tmux_server_the_engines_workers_live_in(tmp_path):
         assert Engine(w.cfg)._tmux_args()[1] == ["tmux", "-L", "bulava"]
         assert Engine(w.cfg, extra_env={"SUPERVISOR_TMUX_SOCKET": "other"})._tmux_args()[1] == ["tmux", "-L", "other"]
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 # -- a folder replaced while the run works: nothing more is handed to the engine by its path --------------------------

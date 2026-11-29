@@ -8,8 +8,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$(mktemp -d /tmp/arceus-extra-build.XXXXXX)"; trap 'rm -rf "$T"' EXIT
-fails=0
-check() { if eval "$2"; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); fi; }
+. "$HERE/lib.sh"
 
 eval "$(sed -n '/^extra_packages() {/,/^}/p; /^extra_names() {/,/^}/p; /^apply_extra_packages() {/,/^}/p' \
   "$HERE/../setup.sh")"
@@ -51,5 +50,4 @@ check "nor in what is installed, while the rest is" \
 check "setup wrote nothing into the folder: its build/ is the one built by hand" \
   "[ \"\$(ls '$PKG')\" = \"\$(printf 'build\npyproject.toml\nsrc')\" ] && [ -f '$PKG/build/lib/acme_tracker/legacy.py' ]"
 
-[ "$fails" = 0 ] && { echo "all passed"; exit 0; }
-echo "$fails failed"; exit 1
+finish

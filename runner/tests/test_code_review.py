@@ -15,7 +15,7 @@ from arceus_runner.http import ServiceError, TransientError
 from arceus_runner.screening import Verdict
 
 from .conftest import GL_TOKEN, YT_TOKEN, example_raw, machine_free, org_words
-from .test_delivery import World, git, take
+from .harness import ended, git, take, World
 from .test_review import fix_and_settle, later, sends
 
 APPROVER_TOKEN = "glpat-approver-token-789"
@@ -23,12 +23,6 @@ APPROVER = {"user": "acme-review-bot", "token_env": "GITLAB_REVIEW_TOKEN"}
 RID = "ACME-1.review-1"
 # What makes a blocker one the runner sends back: the requirement it breaks and how ordinary use reaches it.
 BACKED = {"breaks": "AC2: closing the tab logs out", "reached_by": "sign in, close the tab, open the app again"}
-
-
-@pytest.fixture(autouse=True)
-def no_real_tools(monkeypatch):
-    monkeypatch.setattr("arceus_runner.health.shutil.which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr("arceus_runner.bulava._writable_by_us", lambda root: [])
 
 
 def world(tmp_path, approver: bool = True, enabled: bool = True, paths: dict | None = None,
@@ -50,8 +44,7 @@ def world(tmp_path, approver: bool = True, enabled: bool = True, paths: dict | N
 def w(tmp_path):
     w = world(tmp_path)
     yield w
-    w.events.close()
-    w.store.close()
+    w.close()
 
 
 def publish(w: World, *files: str, comments: tuple[str, ...] = ()) -> str:
@@ -86,8 +79,7 @@ def write_verdict(w: World, rid: str = RID, summary: str = "It does what the tic
 
 
 def finish(w: World, rid: str = RID, state: str = "done", **extra) -> None:
-    w.set_engine(lambda s: s["tasks"][rid].update(state=state, attempt_live=False, **extra))
-    w.tick()
+    ended(w, rid, state, **extra)
 
 
 def mr_notes(w: World, iid: int = 1) -> list[str]:
@@ -193,8 +185,7 @@ def test_the_review_judges_by_the_project_notes_the_task_worked_with(tmp_path):
     assert git(home, "symbolic-ref", "--short", "HEAD") == "arceus-review/ACME-1-1"
     text = (home / "AGENTS.md").read_text()
     assert text.endswith("those win.\n\nTest files are `*_spec.py`.\n") and "test_*.py" not in text
-    w.events.close()
-    w.store.close()
+    w.close()
 
 
 def test_a_ready_merge_request_is_approved_with_a_note_and_the_workspace_is_put_back(w):
@@ -1041,8 +1032,7 @@ def fit_judge(tmp_path_factory):
                 return "suggestion"
             return f["severity"]
         yield judge
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 @pytest.mark.xdist_group("fit_judge")
@@ -2295,8 +2285,7 @@ def test_a_request_to_the_reviewer_is_not_a_requirement_for_the_agent(tmp_path):
     [d] = w.calls("dispatch")
     text = d["argv"][-1]
     assert "Also support dark mode" in text and "the migration only" not in text
-    w.events.close()
-    w.store.close()
+    w.close()
 
 
 def _approved(w: World) -> str:
@@ -2957,8 +2946,7 @@ def test_a_review_a_test_run_and_a_new_ticket_waiting_together_take_the_workspac
         [new] = [t for t in w.store.tasks("claimed", "dispatched", "publishing")]
         assert holders() == [new.task_id] and started() == ["ACME-1", RID, "qa-1", new.task_id]  # then the ticket
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_a_disk_error_in_one_review_step_is_said_and_the_tick_goes_on(w, monkeypatch):

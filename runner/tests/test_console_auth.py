@@ -20,14 +20,24 @@ from tests.conftest import example_raw  # noqa: E402
 PASSWORD = "correct horse battery"
 
 
+def console_raw(tmp_path: Path, **paths: str) -> dict:
+    """The example config with the runner's database, secrets and the given `paths` under the test's folder."""
+    raw = example_raw()
+    raw["paths"] = {"db": str(tmp_path / "runner.db"), "secrets": str(tmp_path / "secrets.env"), **paths}
+    return raw
+
+
+def console_settings(tmp_path: Path, raw: dict | None = None, **settings) -> Settings:
+    """A console of config.yaml written from `raw` (console_raw's by default), its own database under the test's
+    folder."""
+    config = tmp_path / "config.yaml"
+    config.write_text(yaml.safe_dump(console_raw(tmp_path) if raw is None else raw, allow_unicode=True))
+    return Settings(config_path=config, db_path=tmp_path / "console" / "console.db", **settings)
+
+
 @pytest.fixture
 def setup(tmp_path: Path):
-    raw = example_raw()
-    raw["paths"] = {"db": str(tmp_path / "runner.db"), "secrets": str(tmp_path / "secrets.env")}
-    config = tmp_path / "config.yaml"
-    config.write_text(yaml.safe_dump(raw))
-    settings = Settings(config_path=config, db_path=tmp_path / "console" / "console.db")
-    return settings
+    return console_settings(tmp_path)
 
 
 def client(settings: Settings, **kw) -> TestClient:

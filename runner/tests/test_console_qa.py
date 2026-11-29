@@ -4,6 +4,7 @@ stopping a run by role, and the test instructions."""
 from __future__ import annotations
 
 import json
+from html.parser import HTMLParser
 import re
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from arceus_runner.db import ReviewStore  # noqa: E402
 from arceus_runner.workspace_run import report_address  # noqa: E402
 
 from tests.conftest import example_raw  # noqa: E402
-from tests.test_console_auth import PASSWORD, csrf_of, make_admin, post, signed_in  # noqa: E402
+from tests.test_console_auth import console_settings, csrf_of, make_admin, PASSWORD, post, signed_in  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("cheap_passwords")  # see conftest
 
@@ -44,9 +45,8 @@ def w(tmp_path: Path):
     raw["qa"] = {"enabled": True, "reports": str(reports), "instructions": str(tmp_path / "qa" / "instructions.md")}
     raw["mode"] = "live"
     raw["security"] = {"reviewers": ["ivan"]}
-    config = tmp_path / "config.yaml"
-    config.write_text(yaml.safe_dump(raw))
-    settings = Settings(config_path=config, db_path=tmp_path / "console" / "console.db")
+    settings = console_settings(tmp_path, raw)
+    config = settings.config_path
     make_admin(settings)
 
     store = ReviewStore(tmp_path / "runner.db")
@@ -249,16 +249,62 @@ def test_the_page_warns_when_the_agent_would_get_nothing(w):
     assert "is empty (comments only)" in page and "a run would stop at once" in page
 
 
-def test_a_status_line_breaks_a_long_path_inside_its_card():
-    """The status line under "What the agent gets" carries the file's full path, which has no spaces to break at:
-    the line itself wraps it, whatever its tone, so the path stays inside the narrow card and whole. The same path
-    above the editor wraps too, or on a phone it would stretch the whole form past the screen, and so does a notice,
-    which shows the same path when the file cannot be read."""
+class _Wraps(HTMLParser):
+    """Each place a text holds `needle`, with the classes of the elements around it, outermost first."""
+
+    def __init__(self, page: str, needle: str):
+        super().__init__()
+        self.needle, self.stack, self.found = needle, [], []
+        self.feed(page)
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in ("br", "input", "img", "meta", "link", "hr"):
+            self.stack.append(set((dict(attrs).get("class") or "").split()))
+
+    def handle_endtag(self, tag):
+        if tag not in ("br", "input", "img", "meta", "link", "hr") and self.stack:
+            self.stack.pop()
+
+    def handle_data(self, data):
+        if self.needle in data:
+            self.found.append(list(self.stack))
+
+
+def _wrapped(around: list[set[str]], css: str) -> bool:
+    """Whether a rule of `css` with overflow-wrap: anywhere applies to the innermost element: a `.a` or `.a .b`
+    selector whose classes the element and an element around it carry."""
+    for selectors, body in re.findall(r"^([^{}@]+)\{([^}]*)\}", css, re.M):
+        if "overflow-wrap: anywhere" not in body:
+            continue
+        for sel in (x.strip() for x in selectors.split(",")):
+            if not re.fullmatch(r"(\.[\w-]+)+( (\.[\w-]+)+)?", sel):
+                continue  # only class selectors, alone or under another: the ones this page's paths sit in
+            *outer, inner = [p.lstrip(".").split(".") for p in sel.split()]
+            for k in range(len(around)):
+                if set(inner) <= around[k] and (not outer or any(set(outer[-1]) <= a for a in around[:k])):
+                    return True
+    return False
+
+
+def test_a_long_path_wraps_wherever_the_instructions_page_shows_it(w):
+    """The file's full path has no spaces to break at. Wherever the page shows it (above the editor, in the status
+    line under "What the agent gets", in a notice when the file cannot be read), a rule of the console's stylesheet
+    wraps it there, so on a phone it never stretches the form past the screen."""
     from arceus_runner.console.assets import CONSOLE_CSS
-    rule = re.search(r"^\.value-line \{([^}]*)\}", CONSOLE_CSS, re.M).group(1)
-    assert "overflow-wrap: anywhere" in rule
-    assert re.search(r"^\.file-split \.lit \{[^}]*overflow-wrap: anywhere", CONSOLE_CSS, re.M)
-    assert re.search(r"^\.notice \{[^}]*overflow-wrap: anywhere", CONSOLE_CSS, re.M)
+    qa = person(w.settings, "q@example.com", {"qa"})
+    path = str(w.instructions)
+    w.instructions.parent.mkdir(parents=True, exist_ok=True)
+    w.instructions.write_text("Check sign-in.\n")
+    pages = [qa.get("/qa/scenarios/1/instructions/").text]
+    w.instructions.chmod(0)
+    try:
+        pages.append(qa.get("/qa/scenarios/1/instructions/").text)
+    finally:
+        w.instructions.chmod(0o644)
+    places = [around for page in pages for around in _Wraps(page, path).found]
+    assert len(places) >= 3, places  # above the editor on both, and where the unreadable file is said
+    for around in places:
+        assert _wrapped(around, CONSOLE_CSS), around
 
 
 

@@ -14,7 +14,7 @@ from arceus_runner.http import AUTH_RETRY_SECONDS
 
 from .conftest import FakeClock, providers, read_events
 from .fakes import FakeGitLab, FakeYouTrack
-from .test_cleanup import FakeDocker
+from .harness import FakeDocker
 
 # A Tuesday at 10:00 in Kyiv: working hours, so the poll interval is 2 minutes.
 WORKING = datetime(2026, 10, 20, 7, 0, tzinfo=UTC)
@@ -30,10 +30,8 @@ def own_home(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def no_real_tools(monkeypatch):
-    # Health must not depend on what is installed on the machine running the tests.
-    monkeypatch.setattr("arceus_runner.health.shutil.which", lambda name: f"/usr/bin/{name}")
-    # That makes Docker look installed too: run() must not then send its cleanup pass to the host's Docker.
+def no_real_tools(no_real_tools, monkeypatch):
+    # conftest's makes Docker look installed too: run() must not then send its cleanup pass to the host's Docker.
     monkeypatch.setattr(loop, "Docker", FakeDocker)
 
 
@@ -46,6 +44,10 @@ class World:
         self.store = Store(cfg.paths.db)
         self.events = EventLog(cfg.paths.events, cfg.project, redact=secrets.values())
         self.runner = self.make_runner()
+
+    def close(self) -> None:
+        self.events.close()
+        self.store.close()
 
     def make_runner(self) -> loop.Runner:
         tracker, host = providers(self.cfg, self.secrets, self.yt, self.gl, self.clock)
@@ -64,8 +66,7 @@ class World:
 def world(cfg, secrets):
     w = World(cfg, secrets)
     yield w
-    w.events.close()
-    w.store.close()
+    w.close()
 
 
 def test_observe_sends_only_get_requests(world):

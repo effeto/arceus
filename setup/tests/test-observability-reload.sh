@@ -6,8 +6,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$(mktemp -d /tmp/arceus-obs-reload.XXXXXX)"; trap 'rm -rf "$T"' EXIT
-fails=0
-check() { if eval "$2"; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); fi; }
+. "$HERE/lib.sh"
 
 # The functions as setup.sh has them; the processes' roots are under $T/proc instead of /proc.
 eval "$(sed -n '/^OBS_FILE_MOUNTS=(/,/)$/p; /^obs_project() {/p; /^obs_metrics_port() {/p;
@@ -85,4 +84,4 @@ check "the same text, written in place after the service started, is stale: it w
 set_mtime "$T/proc/4242/root/etc/prometheus/prometheus.yml" "$started_s"
 check "written the second it started, it is taken as read" "[ -z \"\$(obs_stale_services)\" ]"
 
-[ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
+finish

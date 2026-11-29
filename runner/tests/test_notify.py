@@ -19,7 +19,7 @@ from arceus_runner.notify import Notifier, Sender, clip_sentences
 from arceus_runner.slack import Webhook
 
 from .conftest import example_raw, read_events
-from .test_delivery import NOW, World, no_real_tools, take  # noqa: F401  (the fixture applies here too)
+from .harness import NOW, take, World
 
 HOOK = "https://hooks.slack.com/services/T0ACME/B0ACME/XXXXsecretXXXX"
 SLACK = {"webhook_env": "SLACK_WEBHOOK_URL", "people": {"j.doe": "U0JDOE", "sec.lead": "U0SEC"}}
@@ -76,6 +76,10 @@ class Bench:
         self.events = EventLog(self.cfg.paths.events, "acme", redact=[HOOK, "XXXXsecretXXXX"])
         self.notifier = self.new_notifier()
 
+    def close(self) -> None:
+        self.events.close()
+        self.store.close()
+
     def new_notifier(self) -> Notifier:
         n = Notifier(self.cfg, self.store, self.events, lambda key: f"https://yt.example/issue/{key}", self.clock)
         n.sender = Sender(self.cfg.paths.db, Webhook(HOOK, self.cfg.http, httpx.MockTransport(self.slack)), "acme",
@@ -116,8 +120,7 @@ def b(tmp_path):
     bench.notifier.tick("working")  # the first run records where things are and tells none of the past
     bench.flush()  # and the day's status: an idle spell untold by then would be told in it
     yield bench
-    bench.events.close()
-    bench.store.close()
+    bench.close()
 
 
 # -- the webhook ------------------------------------------------------------------------------------------------
@@ -983,8 +986,7 @@ def lw(tmp_path, secrets):
                                              now=lambda: world.now, transport=httpx.MockTransport(world.slack))
     n.sender.clock = lambda: world.now.timestamp() + world.clock.t  # every tick is 10 minutes later
     yield world
-    world.events.close()
-    world.store.close()
+    world.close()
 
 
 def drain(w) -> list[str]:

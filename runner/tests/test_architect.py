@@ -21,16 +21,10 @@ from arceus_runner.config import Secrets
 from arceus_runner.metrics import Metrics
 
 from .conftest import GL_TOKEN, YT_TOKEN, org_words
-from .test_delivery import World, git, take
+from .harness import agent_folder, brief_of, ended, git, run_result, take, World
 
 RID = "arch-1"
 CODE = "def charge(order):\n    for attempt in range(3):\n        send(order)\n" + "# filler\n" * 30
-
-
-@pytest.fixture(autouse=True)
-def no_real_tools(monkeypatch):
-    monkeypatch.setattr("arceus_runner.health.shutil.which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr("arceus_runner.bulava._writable_by_us", lambda root: [])
 
 
 class Codex:
@@ -88,8 +82,7 @@ def codex(tmp_path, monkeypatch):
 def w(tmp_path, codex):
     w = world(tmp_path)
     yield w
-    w.events.close()
-    w.store.close()
+    w.close()
 
 
 def push(w: World, repo: str, files: dict[str, str | None], message: str = "change") -> str:
@@ -118,11 +111,11 @@ def queue(w: World, by: str = "ops") -> None:
 def brief(w: World, rid: str = RID) -> str:
     [call] = [c for c in w.calls("dispatch") if c["argv"][c["argv"].index("--task-id") + 1] == rid]
     assert not any(a.startswith("--report") for a in call["argv"])   # only test runs bring their own review
-    return call["argv"][-1]
+    return brief_of(w, rid)
 
 
 def out_dir(w: World, rid: str = RID) -> Path:
-    return w.cfg.paths.workspace / ".arceus" / "arch" / rid
+    return agent_folder(w, "arch", rid)
 
 
 def report(w: World, rid: str = RID, **fields) -> None:
@@ -141,12 +134,11 @@ def report(w: World, rid: str = RID, **fields) -> None:
 
 
 def finish(w: World, rid: str = RID) -> None:
-    w.set_engine(lambda s: s["tasks"][rid].update(state="done", attempt_live=False))
-    w.tick()
+    ended(w, rid)
 
 
 def result(w: World, rid: str = RID) -> dict:
-    return json.loads(w.store.run(rid).result)
+    return run_result(w, rid)
 
 
 # -- what a run looks at -------------------------------------------------------------------------------
@@ -182,8 +174,7 @@ def test_a_review_reads_what_changed_with_the_runners_criteria_and_holds_the_wor
         take(w)
         assert w.store.task("ACME-1") is None  # a ticket waits for the review
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_the_review_instructions_are_added_without_their_comments(tmp_path, codex):
@@ -195,8 +186,7 @@ def test_the_review_instructions_are_added_without_their_comments(tmp_path, code
         assert text.endswith("## Instructions for this review\n\nLook hard at billing.")
         assert "guidance" not in text and "written in the language the instructions below" not in text
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 # -- a whole run --------------------------------------------------------------------------------------------
@@ -331,8 +321,7 @@ def test_changes_nobody_read_stay_to_read_however_late_the_next_review_comes(tmp
             assert w.store.run(rid).outcome == "partial"
             assert result(w, rid)["covered"]["acme-theme"] == ""
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 # -- the second opinion --------------------------------------------------------------------------------
@@ -438,8 +427,7 @@ def test_codex_that_does_not_answer_in_time_is_stopped_with_what_it_started(tmp_
         assert so["status"] == "unavailable" and so["why"] == "no answer in 1 s"
         assert git(w.repo, "branch", "--show-current") == "main"
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_a_crash_during_the_second_opinion_asks_again_but_not_forever(w, codex):
@@ -670,8 +658,7 @@ def test_the_check_is_ok_without_instructions_and_fails_on_an_unreadable_file(tm
         w.cfg.architect.instructions.write_bytes(b"\xff\xfe")
         assert architect_check(w.cfg).status == "fail"
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_the_example_instructions_are_comments_only():

@@ -3,8 +3,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$(mktemp -d /tmp/arceus-assistant-test.XXXXXX)"; trap 'rm -rf "$T"' EXIT
-fails=0
-check() { if eval "$2"; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); fi; }
+. "$HERE/lib.sh"
 
 eval "$(sed -n '/^put_file() {/,/^}/p; /^same_file() {/,/^}/p' "$HERE/../setup.sh")"
 eval "$(sed -n '/^ASSISTANT_OPT=/,/^# Grafana, Prometheus/p' "$HERE/../setup.sh")"
@@ -154,6 +153,4 @@ check "who asks is the console's answer, written over anything the browser sent"
 WEB=0
 check "with it off, there is no /assistant/" "! grep -q '/assistant/' <<< \"\$(console_nginx_conf)\""
 
-printf '\n'
-[ "$fails" = 0 ] && { echo "all passed"; exit 0; }
-echo "$fails failed"; exit 1
+finish

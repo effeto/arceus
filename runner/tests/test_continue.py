@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 
-from .test_delivery import World, branches, git, no_real_tools, notes_world, occupy, release, take, w  # noqa: F401  (fixtures)
+from .harness import git, take, World
+from .test_delivery import branches, notes_world, occupy, release  # noqa: F401  (fixtures)
 
 FAILED = "agent-failed"
 
@@ -235,8 +236,7 @@ def test_a_task_started_again_keeps_its_project_notes_when_the_file_changes_or_g
         text = (home / "AGENTS.md").read_text()
         assert text.endswith("those win.\n\nTest files are `*_spec.py`.\n") and "test_*.py" not in text, change
     assert w.events_named("project_notes_pinned") == [pinned]  # read from the file once, at the first start
-    w.events.close()
-    w.store.close()
+    w.close()
 
 
 def test_a_new_task_never_gets_project_notes_left_from_before(tmp_path, secrets):
@@ -247,8 +247,7 @@ def test_a_new_task_never_gets_project_notes_left_from_before(tmp_path, secrets)
     take(w)
     assert w.store.task("ACME-1").state == "dispatched" and stale.read_text() == "New rule."
     assert (w.cfg.paths.workspace / "AGENTS.md").read_text().endswith("those win.\n\nNew rule.\n")
-    w.events.close()
-    w.store.close()
+    w.close()
 
 
 def test_continue_resets_the_budgets_a_person_overrides(w):

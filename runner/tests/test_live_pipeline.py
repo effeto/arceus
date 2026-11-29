@@ -27,7 +27,7 @@ import pytest
 
 
 from .conftest import read_events
-from .test_delivery import World, git
+from .harness import git, World
 
 ENGINE = os.environ.get("ARCEUS_REAL_ENGINE")
 LIVE = os.environ.get("ARCEUS_LIVE") == "1"
@@ -126,8 +126,7 @@ def w(request, tmp_path, secrets):
     say(f"— {os.environ.get('PYTEST_CURRENT_TEST', '').split(' ')[0]}")
     seed(world.origins["acme-platform"], tmp_path / "seed-live")
     yield world
-    world.events.close()
-    world.store.close()
+    world.close()
 
 
 def seed(origin: Path, work: Path) -> None:
@@ -564,5 +563,4 @@ if __name__''')
                    "review": {"state": getattr(review, "state", None), "outcome": getattr(review, "outcome", None),
                               "verdict": json.loads(review.verdict) if review and review.verdict else None,
                               "result": json.loads(review.result) if review and review.result else None}})
-        w.events.close()
-        w.store.close()
+        w.close()

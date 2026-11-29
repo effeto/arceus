@@ -22,8 +22,8 @@ from arceus_runner.screening import ScreenUnavailable, Verdict
 from arceus_runner.workspace_run import read_instructions
 
 from .conftest import GL_TOKEN, YT_TOKEN, example_raw, org_words
-from .test_architect import no_real_tools, push  # noqa: F401 (a fixture of its own)
-from .test_delivery import World, take
+from .test_architect import push
+from .harness import agent_folder, brief_of, ended, run_result, take, World
 from .test_integrations import MEMORY, memory_sections
 
 RID = "secops-1"
@@ -58,8 +58,7 @@ def make(tmp_path):
         return made[-1]
     yield build
     for w in made:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def queue(w: World) -> None:
@@ -68,12 +67,11 @@ def queue(w: World) -> None:
 
 
 def brief(w: World, rid: str = RID) -> str:
-    [call] = [c for c in w.calls("dispatch") if c["argv"][c["argv"].index("--task-id") + 1] == rid]
-    return call["argv"][-1]
+    return brief_of(w, rid)
 
 
 def out_dir(w: World, rid: str = RID) -> Path:
-    return w.cfg.paths.workspace / ".arceus" / "secops" / rid
+    return agent_folder(w, "secops", rid)
 
 
 def given(w: World, rid: str = RID) -> list[dict]:
@@ -107,12 +105,11 @@ def report(w: World, rid: str = RID, verdicts: list | None = None, checked: tupl
 
 
 def finish(w: World, rid: str = RID, **receipt) -> None:
-    w.set_engine(lambda s: s["tasks"][rid].update(state="done", attempt_live=False, **receipt))
-    w.tick()
+    ended(w, rid, **receipt)
 
 
 def result(w: World, rid: str = RID) -> dict:
-    return json.loads(w.store.run(rid).result)
+    return run_result(w, rid)
 
 
 def page(w: World, n: int = 1) -> str:

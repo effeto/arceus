@@ -21,8 +21,8 @@ from pathlib import Path
 
 import pytest
 
-from .test_delivery import git
-from .test_real_engine import ENGINE, _world, no_real_tools, pytestmark, wait_state  # noqa: F401
+from .harness import git
+from .test_real_engine import ENGINE, _world, pytestmark, wait_state  # noqa: F401
 
 # Stands in for the Codex CLI wherever the engine calls it: the review gate (a team of reviewers, then a fix check
 # by one) and the question hook. It answers what the test last set. In a fix check a PASS answers every open id as

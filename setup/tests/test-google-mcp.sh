@@ -7,8 +7,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-fails=0
-check() { if eval "$2"; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); fi; }
+. "$HERE/lib.sh"
 
 # The function under test, taken from setup.sh as it is (sourcing it would run its phases).
 eval "$(sed -n '/^mcp_json() {/,/^}/p' "$HERE/../setup.sh")"
@@ -45,6 +44,4 @@ echo '{"type":"service_account","client_email":"agent@proj.iam.gserviceaccount.c
 WORKSPACE_MCP_VERSION="" mcp_json > "$T/off.json"
 check "no version in setup.conf: no Google, key or not" '[ "$(jq -c ".mcpServers | keys" "$T/off.json")" = "[\"browser\"]" ]'
 
-printf '\n'
-[ "$fails" = 0 ] && { echo "google mcp: all passed"; exit 0; }
-echo "google mcp: $fails failed"; exit 1
+finish

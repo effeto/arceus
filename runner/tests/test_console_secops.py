@@ -14,12 +14,9 @@ pytest.importorskip("starlette")
 
 from arceus_runner import secops  # noqa: E402
 from arceus_runner.config import load_config  # noqa: E402
-from arceus_runner.console.web import Settings  # noqa: E402
 from arceus_runner.db import ReviewStore  # noqa: E402
 from arceus_runner.workspace_run import report_address  # noqa: E402
-
-from tests.conftest import example_raw  # noqa: E402
-from tests.test_console_auth import client, make_admin, signed_in  # noqa: E402
+from tests.test_console_auth import client, console_raw, console_settings, make_admin, signed_in  # noqa: E402
 from tests.test_console_qa import person  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("cheap_passwords")  # see conftest
@@ -47,14 +44,12 @@ VIEW = {"n": 1, "id": "secops-1", "source": "schedule", "requested_by": "schedul
 
 @pytest.fixture
 def w(tmp_path: Path):
-    raw = example_raw()
-    raw["paths"] = {"db": str(tmp_path / "runner.db"), "secrets": str(tmp_path / "secrets.env")}
+    raw = console_raw(tmp_path)
     raw["secops"] = {"enabled": True, "register": {"type": "files", "advisories": str(tmp_path / "osv")},
                      "reports": str(tmp_path / "secops" / "runs"), "instructions": str(tmp_path / "notes.md")}
     raw["metrics"] = {"enabled": False}  # a run's page asks the runner nothing
-    config = tmp_path / "config.yaml"
-    config.write_text(yaml.safe_dump(raw))
-    settings = Settings(config_path=config, db_path=tmp_path / "console" / "console.db")
+    settings = console_settings(tmp_path, raw)
+    config = settings.config_path
     make_admin(settings)
     store = ReviewStore(tmp_path / "runner.db")
     run = store.add_run("secops", "schedule", "schedule")

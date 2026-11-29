@@ -16,27 +16,13 @@ from arceus_runner.screening import MAX_CHARS, ClaudeClassifier, ScreenFile, cal
 from arceus_runner.youtrack import YouTrackConfig, YouTrackTracker
 
 from .conftest import example_raw
-from .test_delivery import World
+from .harness import World
 from .test_review import DEBOUNCE, published
-from .test_delivery import take
+from .harness import take
 from .test_security import BLOCK, EVIL, asking, decide, hold_code, queue
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 40
 PDF = b"%PDF-1.4\n" + b"1 0 obj\n<<>>\nendobj\n"
-
-
-@pytest.fixture(autouse=True)
-def no_real_tools(monkeypatch):
-    monkeypatch.setattr("arceus_runner.health.shutil.which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr("arceus_runner.bulava._writable_by_us", lambda root: [])
-
-
-@pytest.fixture
-def w(tmp_path, secrets):
-    world = World(tmp_path, secrets)
-    yield world
-    world.events.close()
-    world.store.close()
 
 
 def dispatched(w: World) -> str:

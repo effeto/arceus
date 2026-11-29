@@ -7,8 +7,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-fails=0
-check() { if eval "$2"; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); fi; }
+. "$HERE/lib.sh"
 
 # The functions under test, taken from setup.sh as they are (sourcing it would run its phases).
 eval "$(sed -n '/^stray_agent_tools() {/,/^}/p; /^remove_stray_agent_tools() {/,/^}/p' "$HERE/../setup.sh")"
@@ -38,5 +37,4 @@ check "the sign-ins are untouched" \
 check "Bulava's commands and nvm's own npm stay" \
   '[ -L "$RUN_HOME/.local/bin/night-shift" ] && [ -d "$RUN_HOME/.nvm/versions/node/v24.22.1/lib/node_modules/npm" ]'
 
-[ "$fails" = 0 ] && { echo "all passed"; exit 0; }
-exit 1
+finish

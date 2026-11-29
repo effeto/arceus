@@ -7,8 +7,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-fails=0
-check() { if eval "$2"; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); fi; }
+. "$HERE/lib.sh"
 
 # The functions under test, taken from setup.sh as they are (sourcing it would run its phases).
 eval "$(sed -n '/^not_autostarted() {/,/^}/p; /^check_systemd() {/,/^}/p; /^apply_systemd() {/,/^}/p' "$HERE/../setup.sh")"
@@ -65,4 +64,4 @@ check "a fresh install nobody started is left to the operator" '[ -z "$(not_auto
 apply_systemd
 check "and the phase does not enable it" '[ ! -e "$T/bulava-engine.etc" ] && [ ! -e "$T/runner.etc" ]'
 
-[ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
+finish

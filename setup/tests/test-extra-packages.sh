@@ -8,8 +8,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$(mktemp -d /tmp/arceus-extra-test.XXXXXX)"; trap 'rm -rf "$T"' EXIT
-fails=0
-check() { if eval "$2"; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); fi; }
+. "$HERE/lib.sh"
 
 eval "$(sed -n '/^extra_packages() {/,/^}/p; /^extra_fingerprint() {/,/^}/p; /^with_extra() {/,/^}/p; /^extra_names() {/,/^}/p;
                 /^extra_installed_ok() {/,/^}/p; /^apply_extra_packages() {/,/^}/p;
@@ -110,5 +109,4 @@ RUNNER_EXTRA_PACKAGES="broken"
 check "a requirement pip cannot build stops setup with its name" \
   "! ( apply_extra_packages ) && grep -q 'die: RUNNER_EXTRA_PACKAGES: pip could not fetch or build broken' '$T/said'"
 
-[ "$fails" = 0 ] && { echo "all passed"; exit 0; }
-echo "$fails failed"; exit 1
+finish

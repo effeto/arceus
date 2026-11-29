@@ -9,9 +9,9 @@ from pydantic import ValidationError
 
 from arceus_runner.http import ServiceError
 
-from .test_delivery import World, take
+from .harness import take, World
 from .test_research import ask, researched, write_answer
-from .test_review import close, later, no_real_tools, published, sends, two_mrs  # noqa: F401  (autouse)
+from .test_review import close, later, published, sends, two_mrs
 
 STATES = {"queued": "To Do", "in_progress": "In Progress", "code_review": "Code Review"}
 READY = "ready for dev"
@@ -31,8 +31,7 @@ def world(tmp_path, secrets, tags_on=None, merged="unset", board=("Testing",)) -
 def w(tmp_path, secrets):
     world_ = world(tmp_path, secrets, {"merged": {"add": [READY], "remove": ["in development"]}}, merged=None)
     yield world_
-    world_.events.close()
-    world_.store.close()
+    world_.close()
 
 
 def tag_writes(w: World) -> list:

@@ -7,8 +7,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-fails=0
-check() { if eval "$2"; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); fi; }
+. "$HERE/lib.sh"
 
 eval "$(sed -n '/^running_bulava_tasks() {/,/^}/p' "$HERE/../setup.sh")"
 type running_bulava_tasks >/dev/null || { echo "FAIL running_bulava_tasks is not in setup.sh"; exit 1; }
@@ -41,4 +40,4 @@ check "and so does a running task that cannot be shown" '[ "$(running_bulava_tas
 rm -f "$RUN_HOME/.local/bin/night-shift"
 check "no engine installed yet: nothing runs" '[ -z "$(running_bulava_tasks)" ]'
 
-[ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
+finish

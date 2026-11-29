@@ -54,7 +54,13 @@ const fetch = (url, opts) => { sent++; inFlight++; maxInFlight = Math.max(maxInF
     if (opts.signal) opts.signal.addEventListener('abort', () => { if (settled) return; settled = true; inFlight--; aborted++; rej(new Error('abort')); });
     if (mode === 'ok') reply({status: 200, ok: true, text: () => Promise.resolve(body)});
     else if (mode === '401') reply({status: 401, ok: false, text: () => Promise.resolve('')});
-    else if (mode === 'slow') late.push(() => reply({status: 200, ok: true, text: () => Promise.resolve(body)}));
+    // Slow: the head comes at once, the body later. As in a browser, giving the request up (abort) fails the body
+    // still being read; a body that comes after that changes nothing. Without the abort the script would wait for it.
+    else if (mode === 'slow') reply({status: 200, ok: true, text: () => new Promise((done, fail) => {
+      let over = false;
+      if (opts.signal) opts.signal.addEventListener('abort', () => { if (!over) { over = true; aborted++; fail(new Error('abort')); } });
+      late.push(() => { if (!over) { over = true; done(body); } });
+    })});
   }); };
 const RealDate = Date; class FakeDate extends RealDate { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }
 const ctx = { document, fetch, setInterval: (f, ms) => setT(f, ms, true), clearInterval: clear,
@@ -92,6 +98,7 @@ const text = n => root.querySelector(`[data-part="${n}"]`).innerHTML;
   mode = 'ok';
   next = answer([['head', 'Working again'], ['hold', ''], ['question', ''], ['mrs', '']]);
   advance(15000); await flush();
+  if (text('head') !== 'Working again') fail('the newer answer was not put on the page');
   late.forEach(f => f()); late = []; await flush();
   if (text('question') !== '') fail('an older answer landed over a newer one: ' + text('question'));
   if (maxInFlight > 1) fail('requests piled up: ' + maxInFlight + ' in flight at once');

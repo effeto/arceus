@@ -18,11 +18,8 @@ pytest.importorskip("starlette")
 
 from arceus_runner.console import hostops, settings_form as sf, views_assistant  # noqa: E402
 from arceus_runner.console.hostops import Host, Ledger  # noqa: E402
-from arceus_runner.console.web import Settings  # noqa: E402
 from arceus_runner.db import ReviewStore  # noqa: E402
-
-from tests.conftest import example_raw  # noqa: E402
-from tests.test_console_auth import csrf_of, make_admin, signed_in  # noqa: E402
+from tests.test_console_auth import console_raw, console_settings, csrf_of, make_admin, signed_in  # noqa: E402
 from tests.test_console_ops import FakeSystem  # noqa: E402
 from tests.test_console_qa import person  # noqa: E402
 
@@ -88,15 +85,13 @@ def status(data: Path, sha: str, slack: dict | None = None, claude: dict | None 
 @pytest.fixture
 def w(tmp_path: Path, monkeypatch):
     """A console and the host's executor on one data folder, with the assistant on: Slack, two people, the key."""
-    raw = example_raw()
-    raw["paths"] = {"db": str(tmp_path / "runner.db"), "secrets": str(tmp_path / "secrets.env")}
+    raw = console_raw(tmp_path)
     raw["assistant"].update({"enabled": True, "auth": "api_key", "key_owner": "Acme (Anthropic Console: factory)",
                              "allowed_users": ["lead@example.com", "pm@example.com"],
                              "slack": {"read_channels": ["C0AAAAAAA1"], "partner_channels": ["C0BBBBBBB1"]},
                              "secrets": str(tmp_path / "assistant.env"), "expert_name": "Olena"})
-    config = tmp_path / "config.yaml"
-    config.write_text(yaml.safe_dump(raw, allow_unicode=True))
-    s = Settings(config_path=config, db_path=tmp_path / "console" / "console.db", ops_dir=tmp_path / "console" / "ops")
+    s = console_settings(tmp_path, raw, ops_dir=tmp_path / "console" / "ops")
+    config = s.config_path
     make_admin(s)
     ReviewStore(tmp_path / "runner.db").close()
     (s.ops_dir / "requests").mkdir(parents=True)

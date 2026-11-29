@@ -35,8 +35,7 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM HUP  # killed (a timeout): the EXIT trap still cleans up
 # KEEP=1 leaves it running to look at; the last line says where and how to remove it.
 [ -n "${KEEP:-}" ] && trap 'echo "kept: http://127.0.0.1:$PORT  (admin@example.com / correct horse battery). Remove it: docker rm -f \$(docker ps -aq --filter label=com.docker.compose.project=$P-obs) $P-console $P-nginx; docker volume rm \$(docker volume ls -q --filter label=com.docker.compose.project=$P-obs)"' EXIT
-fails=0
-check() { if eval "$2"; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); fi; }
+. "$ROOT/setup/tests/lib.sh"
 
 # The nginx.conf setup.sh writes, from its own function.
 eval "$(sed -n '/^console_listen() {/,/^}/p' "$ROOT/setup/setup.sh")"
@@ -149,5 +148,4 @@ if [ -z "${KEEP:-}" ]; then
   check "nothing of this run is left in Docker (containers, volumes)" \
     "[ -z \"\$(leftovers)\" ] && [ -z \"\$(docker volume ls -q --filter label=com.docker.compose.project=$P-obs)\" ]"
 fi
-[ "$fails" = 0 ] && { echo "all passed"; exit 0; }
-echo "$fails failed"; exit 1
+finish

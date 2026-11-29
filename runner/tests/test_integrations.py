@@ -24,17 +24,11 @@ from arceus_runner.integrations import build_code_host, build_tracker
 
 from .conftest import EXAMPLE, example_raw
 from .memory_providers import MemoryHost, MemoryTracker
-from .test_delivery import World, git
+from .harness import git, World
 
 SRC = Path(loop.__file__).parent
 DEBOUNCE = timedelta(minutes=6)
 MEMORY = "tests.memory_providers"
-
-
-@pytest.fixture(autouse=True)
-def no_real_tools(monkeypatch):
-    monkeypatch.setattr("arceus_runner.health.shutil.which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr("arceus_runner.bulava._writable_by_us", lambda root: [])
 
 
 def memory_sections(raw: dict) -> dict:
@@ -83,8 +77,7 @@ class MemoryWorld(World):
 def m(tmp_path, secrets):
     world = MemoryWorld(tmp_path, secrets)
     yield world
-    world.events.close()
-    world.store.close()
+    world.close()
 
 
 def argv_flag(call: dict, flag: str) -> str:

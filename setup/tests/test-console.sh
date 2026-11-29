@@ -7,8 +7,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$(mktemp -d /tmp/arceus-console-test.XXXXXX)"; trap 'rm -rf "$T"' EXIT
-fails=0
-check() { if eval "$2"; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); fi; }
+. "$HERE/lib.sh"
 
 # console_nginx_conf is a here-document whose own lines start with }: it ends at CONF and the line after.
 eval "$(sed -n '/^yaml_str() {/p; /^console_secret_paths() {/,/^}/p; /^console_mounts() {/,/^}/p; /^console_forbidden_dir() {/,/^}/p;
@@ -127,5 +126,4 @@ else
   echo "skip compose config: no docker compose here"
 fi
 
-[ "$fails" = 0 ] && { echo "all passed"; exit 0; }
-echo "$fails failed"; exit 1
+finish

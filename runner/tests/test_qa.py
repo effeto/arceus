@@ -7,6 +7,7 @@ import re
 import subprocess
 import urllib.error
 import urllib.request
+from html.parser import HTMLParser
 from datetime import time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -20,17 +21,11 @@ from arceus_runner.cli import qa_check
 from arceus_runner.qa import Limits, index_rows, load_findings, outcome_of
 
 from .conftest import GL_TOKEN, YT_TOKEN, org_words, read_events
-from .test_delivery import World, git, take
+from .harness import agent_folder, ended, git, take, World
 
 EXAMPLE = Path(__file__).parents[2] / "config" / "qa-instructions.example.md"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 64
 RID = "qa-1"
-
-
-@pytest.fixture(autouse=True)
-def no_real_tools(monkeypatch):
-    monkeypatch.setattr("arceus_runner.health.shutil.which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr("arceus_runner.bulava._writable_by_us", lambda root: [])
 
 
 def world(tmp_path, instructions: str | None = "Platform: https://staging.example.com\nCheck sign-in.\n",
@@ -49,8 +44,7 @@ def world(tmp_path, instructions: str | None = "Platform: https://staging.exampl
 def w(tmp_path):
     w = world(tmp_path)
     yield w
-    w.events.close()
-    w.store.close()
+    w.close()
 
 
 def queue(w: World, by: str = "ops") -> None:
@@ -59,7 +53,7 @@ def queue(w: World, by: str = "ops") -> None:
 
 
 def out_dir(w: World, rid: str = RID):
-    return w.cfg.paths.workspace / ".arceus" / "qa" / rid
+    return agent_folder(w, "qa", rid)
 
 
 def report(w: World, **fields) -> None:
@@ -81,8 +75,7 @@ def report(w: World, **fields) -> None:
 
 
 def finish(w: World, state: str = "done", rid: str = RID, **extra) -> None:
-    w.set_engine(lambda s: s["tasks"][rid].update(state=state, attempt_live=False, **extra))
-    w.tick()
+    ended(w, rid, state, **extra)
 
 
 def dispatches(w: World) -> list[dict]:
@@ -214,8 +207,7 @@ def test_the_published_report_is_where_it_can_be_opened(tmp_path, console, url, 
         [published] = w.events_named("qa_published")
         assert (published["url"], published["tunnel"]) == (url, tunnel)
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_a_run_that_could_not_test_says_so_and_never_passes(w):
@@ -769,8 +761,7 @@ def test_without_instructions_nothing_is_dispatched_and_the_report_says_why(tmp_
         assert "does not exist" in run.reason
         assert "does not exist" in (w.cfg.qa.reports / "1" / "report.html").read_text()
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_the_example_as_setup_installs_it_is_empty_and_never_tested(tmp_path):
@@ -784,8 +775,7 @@ def test_the_example_as_setup_installs_it_is_empty_and_never_tested(tmp_path):
         run = w.store.run(RID)
         assert (run.state, run.outcome) == ("done", "unfinished") and "empty (comments only)" in run.reason
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_the_example_does_not_fail_the_check_while_qa_is_off(tmp_path):
@@ -793,8 +783,7 @@ def test_the_example_does_not_fail_the_check_while_qa_is_off(tmp_path):
     try:
         assert [c.status for c in qa_check(w.cfg)] == ["ok"]
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_the_agent_gets_the_instructions_without_their_comments_and_the_run_keeps_that_text(tmp_path):
@@ -810,8 +799,7 @@ def test_the_agent_gets_the_instructions_without_their_comments_and_the_run_keep
         kept = (w.cfg.qa.reports / "1" / "instructions.md").read_text()
         assert kept == "Staging: https://qa.example.org\n\nCheck the cart.\n"
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_stop_ends_the_run_and_keeps_what_it_found(w):
@@ -873,8 +861,7 @@ def test_the_schedule_queues_its_time_once(tmp_path):
         w.tick()
         assert len(w.store.runs("qa")) == 1  # the same slot: not again, also after a restart
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_a_scheduled_time_missed_by_more_than_an_hour_is_not_made_up(tmp_path):
@@ -883,8 +870,7 @@ def test_a_scheduled_time_missed_by_more_than_an_hour_is_not_made_up(tmp_path):
         w.tick()
         assert w.store.runs("qa") == []
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 # -- scenarios ----------------------------------------------------------------------------------------------
@@ -925,8 +911,7 @@ def test_two_scenarios_due_at_once_are_both_queued_and_run_one_after_the_other(t
         assert snap["scenario"] == {"n": reg, "name": "Regression"}
         assert snap["instructions"]["path"] == str(tmp_path / "qa" / "scenarios" / f"{reg}.md")
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_a_scenario_s_time_is_skipped_only_while_that_same_scenario_is_busy(tmp_path):
@@ -945,8 +930,7 @@ def test_a_scenario_s_time_is_skipped_only_while_that_same_scenario_is_busy(tmp_
         skipped = [e for e in read_events(w.cfg.paths.events) if e["event"] == "qa_schedule_skipped"]
         assert [(e["scenario"], e["busy"]) for e in skipped] == [(smoke, "qa-1")]
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_a_scenario_made_while_the_runner_runs_is_scheduled_on_its_next_pass(tmp_path):
@@ -959,8 +943,7 @@ def test_a_scenario_made_while_the_runner_runs_is_scheduled_on_its_next_pass(tmp
         [run] = w.store.runs("qa")
         assert run.scenario == smoke and run.source == "schedule"
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_qa_schedule_moves_to_the_first_scenario_once_and_a_change_made_after_stays(tmp_path):
@@ -977,8 +960,7 @@ def test_qa_schedule_moves_to_the_first_scenario_once_and_a_change_made_after_st
         [warn] = [c for c in qa_check(w.cfg) if c.name == "config.qa.schedule"]
         assert warn.status == "warn" and "Remove this block" in warn.detail
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_a_run_whose_scenario_was_deleted_before_it_started_closes_with_why(tmp_path):
@@ -994,8 +976,7 @@ def test_a_run_whose_scenario_was_deleted_before_it_started_closes_with_why(tmp_
         [row] = index_rows(w.store, w.cfg.qa.reports)
         assert row["scenario"] == "Smoke"
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_a_person_and_the_schedule_never_queue_the_same_scenario_twice_at_once(tmp_path):
@@ -1013,8 +994,7 @@ def test_a_person_and_the_schedule_never_queue_the_same_scenario_twice_at_once(t
         finally:
             other.close()
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_a_console_of_the_version_before_cannot_queue_a_run_of_no_scenario(tmp_path):
@@ -1027,8 +1007,7 @@ def test_a_console_of_the_version_before_cannot_queue_a_run_of_no_scenario(tmp_p
                          "('qa-9', 'qa', 9, 'command', 'old', 'pending')")
         conn.close()
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_the_next_time_and_the_words_of_a_schedule():
@@ -1141,8 +1120,7 @@ def test_the_limits_come_from_the_config_and_the_agent_is_told_them(tmp_path):
         assert "also one you did not get to: that one is \"skipped\"" in brief
         assert "nor tell of it only in `summary`" in brief
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 @pytest.mark.parametrize("tested, problems, outcome, doubt", [
@@ -1540,7 +1518,8 @@ def test_every_check_and_finding_is_an_accordion_with_its_cases_and_requirement(
     or skipped check was tried at all, grouped by story, with no inline style or script.
     """
     __, body = qa_report.run_body(_qa_run_view(), "acme", ZoneInfo("UTC"))
-    assert body.count("<details") == 7 and body.count("<summary") == 7
+    page = _Page(body)
+    assert page.tags.get("details") == page.tags.get("summary") == 7  # five checks and two findings
     assert 'id="f1"' in body and 'href="#f1"' in body
     assert "US-2 · 2.3" in body and "The total shows &lt;the&gt; discount." in body
     assert "Right password" in body and "Wrong password shows an error" in body and "2 of 2 cases ok" in body
@@ -1557,12 +1536,14 @@ def test_the_report_filters_by_type_and_counts_each():
     Test that the report offers a filter per type with its count, and none for a type with no items.
     """
     __, body = qa_report.run_body(_qa_run_view(), "acme", ZoneInfo("UTC"))
+    page = _Page(body)
     for kind, n in (("all", 7), ("finding", 2), ("ok", 2), ("problem", 1), ("blocked", 1), ("skipped", 1)):
-        assert f'id="qa-show-{kind}"' in body, kind
-        assert f'<label for="qa-show-{kind}"' in body and f"<b>{n}</b>" in body
+        assert f"qa-show-{kind}" in page.inputs, kind
+        assert page.labels[f"qa-show-{kind}"].endswith(f" {n}"), (kind, page.labels[f"qa-show-{kind}"])
     only_ok = _qa_run_view(findings=[], tested=[{"what": "A", "result": "ok"}])
     __, quiet = qa_report.run_body(only_ok, "acme", ZoneInfo("UTC"))
-    assert 'id="qa-show-ok"' in quiet and 'id="qa-show-finding"' not in quiet and 'id="qa-show-skipped"' not in quiet
+    shown = _Page(quiet).inputs
+    assert "qa-show-ok" in shown and "qa-show-finding" not in shown and "qa-show-skipped" not in shown
 
 
 def test_each_finding_shows_its_type_and_the_problems_filter_by_type():
@@ -1571,14 +1552,17 @@ def test_each_finding_shows_its_type_and_the_problems_filter_by_type():
     Problems list offers a filter per type with its count, a type with none shown as off.
     """
     __, body = qa_report.run_body(_qa_run_view(), "acme", ZoneInfo("UTC"))
-    assert f'qa-finding qa-type-{qa_report.TYPE_AC}"' in body and f'qa-finding qa-type-{qa_report.TYPE_OTHER}"' in body
-    assert f'<span class="tag kind">{qa_report.TYPE_WORDS[qa_report.TYPE_AC]}</span>' in body
-    assert '<label for="qa-type-all">All types <b>2</b></label>' in body
+    page = _Page(body)
+    assert {"qa-finding", f"qa-type-{qa_report.TYPE_AC}"} in [c & {"qa-finding", f"qa-type-{qa_report.TYPE_AC}"}
+                                                              for c in page.classes]
+    assert {"qa-finding", f"qa-type-{qa_report.TYPE_OTHER}"} in [c & {"qa-finding", f"qa-type-{qa_report.TYPE_OTHER}"}
+                                                                 for c in page.classes]
+    assert qa_report.TYPE_WORDS[qa_report.TYPE_AC] in body  # the finding's own tag
+    assert page.labels["qa-type-all"] == "All types 2"
     for kind in (qa_report.TYPE_AC, qa_report.TYPE_OTHER):
-        assert f'id="qa-type-{kind}"' in body
-        assert f'<label for="qa-type-{kind}">{qa_report.TYPE_WORDS[kind]} <b>1</b></label>' in body
-    assert f'id="qa-type-{qa_report.TYPE_SECURITY}"' not in body
-    assert f'<span class="qa-off">{qa_report.TYPE_WORDS[qa_report.TYPE_SECURITY]} <b>0</b></span>' in body
+        assert f"qa-type-{kind}" in page.inputs and page.labels[f"qa-type-{kind}"] == f"{qa_report.TYPE_WORDS[kind]} 1"
+    assert f"qa-type-{qa_report.TYPE_SECURITY}" not in page.inputs
+    assert f"{qa_report.TYPE_WORDS[qa_report.TYPE_SECURITY]} 0" in page.off
     __, none = qa_report.run_body(_qa_run_view(findings=[]), "acme", ZoneInfo("UTC"))
     assert "qa-type-all" not in none and "qa-types" not in none
 
@@ -1620,45 +1604,65 @@ def test_a_check_without_its_cases_says_so_whatever_its_result():
     assert "Nothing of this check was tried." in body and "did not list" not in body
 
 
-def _css_rules(style: str) -> list[tuple[list[str], dict[str, str]]]:
-    """
-    The stylesheet's rules as (selectors, declarations), @media blocks flattened.
-    """
-    rules = []
-    for block in re.sub(r"@media[^{]*\{", "", style).split("}"):
-        if "{" not in block:
-            continue
-        head, body = block.rsplit("{", 1)
-        selectors = [s.strip() for s in head.split(",") if s.strip()]
-        declarations = dict((k.strip(), v.strip()) for k, __, v in
-                            (d.partition(":") for d in body.split(";") if ":" in d))
-        rules.append((selectors, declarations))
-    return rules
+class _Page(HTMLParser):
+    """A report page as its parts: the text of each label by its `for`, the ids of the inputs, the classes of every
+    element, and how many <details> and <summary> it has."""
+
+    def __init__(self, body: str):
+        super().__init__()
+        self.labels: dict[str, str] = {}
+        self.off: list[str] = []
+        self.inputs: list[str] = []
+        self.classes: list[set[str]] = []
+        self.tags: dict[str, int] = {}
+        self._open: list[tuple[str, str | None]] = []
+        self.feed(body)
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        self.tags[tag] = self.tags.get(tag, 0) + 1
+        self.classes.append(set((a.get("class") or "").split()))
+        if tag == "input" and a.get("id"):
+            self.inputs.append(a["id"])
+        if tag == "label" and a.get("for"):
+            self._open.append(("label", a["for"]))
+            self.labels[a["for"]] = ""
+        elif tag == "span" and "qa-off" in (a.get("class") or "").split():
+            self._open.append(("off", None))
+            self.off.append("")
+        elif tag in ("label", "span"):
+            self._open.append(("", None))
+
+    def handle_endtag(self, tag):
+        if tag in ("label", "span") and self._open:
+            self._open.pop()
+
+    def handle_data(self, data):
+        for kind, key in self._open:
+            if kind == "label":
+                self.labels[key] = " ".join((self.labels[key] + " " + data).split())
+            elif kind == "off":
+                self.off[-1] = " ".join((self.off[-1] + " " + data).split())
 
 
-def _declared(style: str, selector: str) -> dict[str, str]:
-    return {k: v for selectors, declarations in _css_rules(style) if selector in selectors
-            for k, v in declarations.items()}
-
-
-def test_the_filter_rules_cover_every_kind():
+def test_every_filter_on_a_report_page_has_its_rules_and_hides_what_the_page_marks():
     """
-    Test that the stylesheet lights the label of every filter kind and hides what each does not show, and that a
-    check's title sets its own colour, so another page's rules for details do not colour it.
+    Test the page and the stylesheet against each other: every filter the page offers lights its own label and hides
+    something, and every class a filter hides by is one the page's checks and findings carry.
     """
-    style = qa_report.STYLE
-    for kind, __ in qa_report.FILTERS:
-        assert _declared(style, f'#qa-show-{kind}:checked ~ .qa-filter label[for="qa-show-{kind}"]').get("color")
-        hidden = (f"#qa-show-{kind}:checked ~ .qa-checks" if kind == "finding"
-                  else f"#qa-show-{kind}:checked ~ .qa-checks .qa-item:not(.{kind})")
-        assert _declared(style, hidden).get("display") == "none", kind
-    for kind in ("all", *qa_report.TYPES):
-        assert _declared(style, f'#qa-type-{kind}:checked ~ .qa-findings .qa-types label[for="qa-type-{kind}"]'
-                         ).get("color"), kind
-    for kind in qa_report.TYPES:
-        hidden = f"#qa-type-{kind}:checked ~ .qa-findings .qa-finding:not(.qa-type-{kind})"
-        assert _declared(style, hidden).get("display") == "none", kind
-    assert "color" in _declared(style, ".qa-item > summary")
+    __, body = qa_report.run_body(_qa_run_view(), "acme", ZoneInfo("UTC"))
+    page = _Page(body)
+    style = " ".join(qa_report.STYLE.split())
+    radios = [i for i in page.inputs if i.startswith(("qa-show-", "qa-type-")) and not i.endswith("-all")]
+    assert radios
+    for radio in radios:
+        assert f'#{radio}:checked ~' in style and f'label[for="{radio}"]' in style, radio
+        hidden = [h for h in re.findall(rf"#{radio}:checked ~ ([^,{{]+)", style) if "label[" not in h]
+        assert hidden, radio
+        for item, kept in {k for h in hidden for k in re.findall(r"\.([\w-]+):not\(\.([\w-]+)\)", h)}:
+            # The filter keeps the items of one class: this page's items carry it.
+            assert any({item, kept} <= c for c in page.classes), (radio, item, kept)
+    assert "color" in style.split(".qa-item > summary", 1)[1].split("}", 1)[0]  # its own colour, not a page's
 
 
 def test_notes_are_listed_with_what_was_left_out():

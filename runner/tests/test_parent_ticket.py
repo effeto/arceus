@@ -4,23 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from .test_delivery import World
+from .harness import World
 from .test_materials import dispatched
 from .test_security import queue
-
-
-@pytest.fixture(autouse=True)
-def no_real_tools(monkeypatch):
-    monkeypatch.setattr("arceus_runner.health.shutil.which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr("arceus_runner.bulava._writable_by_us", lambda root: [])
-
-
-@pytest.fixture
-def w(tmp_path, secrets):
-    world = World(tmp_path, secrets)
-    yield world
-    world.events.close()
-    world.store.close()
 
 
 def test_a_subtask_without_a_description_gets_its_parents(w):

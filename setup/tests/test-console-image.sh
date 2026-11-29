@@ -11,8 +11,7 @@ T="$(mktemp -d)"; NAME="arceus-console-test-$$"; TAG="arceus-console:test-$$"
 cleanup() { docker rm -f "$NAME" >/dev/null 2>&1; docker image rm -f "$TAG" >/dev/null 2>&1; rm -rf "$T"; }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP  # killed (a timeout): the EXIT trap still cleans up
-fails=0
-check() { if eval "$2"; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); fi; }
+. "$ROOT/setup/tests/lib.sh"
 
 # The build folder exactly as apply_console makes it: runner/ with pyproject.toml and src/, and extra/ with the
 # wheels of setup.conf's RUNNER_EXTRA_PACKAGES, nothing else. First with none, as on most installs.
@@ -57,5 +56,4 @@ check "it made console.db in the data folder" "[ -f '$T/data/console/console.db'
 check "the secret file reads as empty" "[ -z \"\$(docker exec $NAME cat '$T/data/secrets.env')\" ]"
 check "the root is read-only" "! docker exec $NAME sh -c 'touch /opt/console/x' 2>/dev/null"
 
-[ "$fails" = 0 ] && { echo "all passed"; exit 0; }
-echo "$fails failed"; exit 1
+finish

@@ -15,17 +15,9 @@ from arceus_runner.progress import task_key
 from arceus_runner.ticket_progress import MARKER, _now_words
 
 from .conftest import GL_TOKEN
-from .test_delivery import World, no_real_tools, take  # noqa: F401  (fixture)
+from .harness import take, World
 
 DID = "dispatch-1"
-
-
-@pytest.fixture
-def w(tmp_path, secrets):
-    world = World(tmp_path, secrets)
-    yield world
-    world.events.close()
-    world.store.close()
 
 
 def claim(w: World) -> dict:
@@ -158,8 +150,7 @@ def test_off_leaves_the_claim_comment_as_posted(tmp_path, secrets):
         later(w, 10)
         assert w.yt.comment_edits == 0 and "**Progress**" not in claim(w)["text"]
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 @pytest.mark.parametrize("step, words", [
@@ -190,8 +181,7 @@ def test_the_code_reviewer_reads_the_claim_without_its_progress(tmp_path, secret
         assert "The agent has taken this ticket" in text
         assert "**Progress**" not in text and "**Steps:**" not in text
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_steps_told_before_the_comment_is_read_are_kept(w):
@@ -420,8 +410,7 @@ def test_the_story_is_kept_when_the_ticket_does_not_show_it(tmp_path, secrets, m
             "taken", "the agent started", "the brief reached the agent",
             "Codex review: sent back for rework (3 remarks)"]
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_the_edit_failing_does_not_stop_the_story(w, monkeypatch):

@@ -11,19 +11,11 @@ import pytest
 from arceus_runner.texts import ANSWER_PART, split_answer
 
 from .conftest import org_words
-from .test_delivery import World, git, no_real_tools, take  # noqa: F401  (no_real_tools: autouse)
+from .harness import git, take, World
 
 EMPTY_DIFF_WHY = ("Declared 'succeeded_research' with an empty diff — no machine verification of a no-change/"
                   "research claim is possible; needs human review.")
 BRANCH = "agent/ACME-1-why-is-login-slow"
-
-
-@pytest.fixture
-def w(tmp_path, secrets):
-    world = World(tmp_path, secrets)
-    yield world
-    world.events.close()
-    world.store.close()
 
 
 def ask(w: World, n: int = 1, author: str = "j.doe") -> str:
@@ -369,5 +361,4 @@ def test_an_answered_ticket_moves_to_the_answered_state_if_there_is_one(tmp_path
         assert w.store.task("ACME-1").state == "done"
         assert w.yt.issue_fields["2-1"]["State"] == {"name": state}
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()

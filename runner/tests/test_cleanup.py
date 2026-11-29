@@ -24,169 +24,7 @@ from arceus_runner.metrics import Metrics
 
 from .conftest import FakeClock, example_raw, providers, read_events
 from .fakes import FakeGitLab, FakeYouTrack
-
-T0 = datetime(2026, 10, 20, 7, 0, tzinfo=UTC)
-
-
-def iso(dt: datetime) -> str:
-    return dt.isoformat().replace("+00:00", "Z")
-
-
-def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
-
-
-class FakeDocker:
-    def __init__(self):
-        self.cs: dict[str, dict] = {}
-        self.vols: dict[str, dict] = {}
-        self.nets: dict[str, dict] = {}
-        self.imgs: dict[str, dict] = {}
-        self.deadline = None
-        self.calls: list[tuple] = []
-        self.fail: set[str] = set()  # ids whose removal fails
-
-    def available(self) -> bool:
-        return True
-
-    def add(self, cid: str, *, status: str = "exited", created: datetime, finished: datetime | None = None,
-            labels: dict | None = None, binds: tuple = (), volumes: tuple = (), networks: tuple = (),
-            image: str = "sha256:postgres", auto_remove: bool = False) -> None:
-        self.cs[cid] = {
-            "Id": cid, "Name": f"/{cid}", "Created": iso(created), "Image": image,
-            "State": {"Status": status, "FinishedAt": iso(finished) if finished else "0001-01-01T00:00:00Z"},
-            "Config": {"Labels": labels or {}, "Image": "postgres:16"}, "HostConfig": {"AutoRemove": auto_remove},
-            "Mounts": [{"Type": "bind", "Source": b} for b in binds] + [{"Type": "volume", "Name": v} for v in volumes],
-            "NetworkSettings": {"Networks": {n: {} for n in networks}},
-        }
-
-    def add_volume(self, name: str, labels: dict | None = None, created: datetime = T0 - timedelta(days=1)) -> None:
-        self.vols[name] = {"Name": name, "Labels": labels or {}, "CreatedAt": iso(created)}
-
-    def network(self, nid: str) -> dict | None:
-        return copy.deepcopy(self.nets.get(nid))
-
-    def volume(self, name: str) -> dict | None:
-        return copy.deepcopy(self.vols.get(name))
-
-    def add_network(self, nid: str, name: str, created: datetime, labels: dict | None = None,
-                    running: tuple = ()) -> None:
-        self.nets[nid] = {"Id": nid, "Name": name, "Created": iso(created), "Labels": labels or {},
-                          "Containers": {cid: {} for cid in running}}
-
-    def containers(self) -> list[dict]:
-        return copy.deepcopy(list(self.cs.values()))
-
-    def labelled_mounts(self, label: str, disposable: str) -> list[tuple[str, bool, list[str]]]:
-        self.calls.append(("ps", label))
-        out = []
-        for c in self.cs.values():
-            labels = c["Config"]["Labels"]
-            names = [m["Name"] for m in c["Mounts"] if m.get("Type") == "volume" and len(m["Name"]) == 64]
-            if labels.get(label) and names:
-                out.append((labels[label], labels.get(disposable) == "true" or c["HostConfig"]["AutoRemove"], names))
-        return out
-
-    def container(self, cid: str) -> dict | None:
-        return copy.deepcopy(self.cs.get(cid))
-
-    def volumes(self) -> list[dict]:
-        return copy.deepcopy(list(self.vols.values()))
-
-    def networks(self) -> list[dict]:
-        return copy.deepcopy(list(self.nets.values()))
-
-    def dangling_images(self) -> list[str]:
-        return sorted(i for i, img in self.imgs.items() if not img["RepoTags"])
-
-    def add_image(self, iid: str, tags: tuple = (), labels: dict | None = None, size: int = 1 << 30,
-                  created: datetime = T0 - timedelta(days=2)) -> None:
-        self.imgs[iid] = {"Id": iid, "RepoTags": list(tags), "Config": {"Labels": labels or {}}, "Size": size,
-                          "Created": iso(created)}
-
-    def add_dangling(self, n: int, created: datetime = T0 - timedelta(days=2)) -> None:
-        """`n` untagged images nothing labels: old builds a newer one took the tag from."""
-        for k in range(n):
-            self.add_image(f"sha256:{len(self.imgs) + k:064x}", created=created)
-
-    def image(self, iid: str) -> dict | None:
-        return copy.deepcopy(self.imgs.get(iid))
-
-    now = T0  # the daemon's clock
-    cache: list[tuple[datetime, int]] = []  # build cache records: (last used, bytes)
-    says_total = True  # `builder prune` ends with "Total: <size>"
-
-    def prune_build_cache(self, unused_for: timedelta) -> int | None:
-        self.calls.append(("builder prune", unused_for))
-        if "build-cache" in self.fail:
-            raise DockerError("docker builder prune: error")
-        old = [r for r in self.cache if self.now - r[0] >= unused_for]  # BuildKit: by the last use
-        self.cache = [r for r in self.cache if r not in old]
-        return sum(b for _t, b in old) if self.says_total else None
-
-    def images(self) -> list[dict]:
-        return copy.deepcopy(list(self.imgs.values()))
-
-    df_rows: dict = {}  # what `docker system df` would say, by type
-    sizes: dict = {}  # what `docker system df -v` would say: {"volumes": {name: bytes}, "images": {id: (own, total)}}
-
-    def usage(self) -> dict:
-        return copy.deepcopy(self.sizes)
-
-    def disk_usage(self) -> dict:
-        """`df_rows` as set; else Docker's totals of what there is (every image here is its own layers)."""
-        rows = copy.deepcopy(self.df_rows)
-        if self.df_broken is not None:
-            return self.df_broken
-        # Docker prints every type, "0B" when there is none.
-        if "Images" not in rows:
-            rows["Images"] = {"Type": "Images", "Size": f"{sum(i['Size'] for i in self.imgs.values())}B"}
-        if "Build Cache" not in rows:
-            rows["Build Cache"] = {"Type": "Build Cache", "Size": f"{sum(b for _t, b in self.cache)}B",
-                                   "Reclaimable": f"{sum(b for _t, b in self.cache)}B"}
-        return rows
-
-    df_broken: dict | None = None  # what `docker system df` says instead, once set
-
-    def remove_image(self, iid: str) -> None:
-        self.calls.append(("image rm", iid))
-        if any(c.get("Image") == iid for c in self.cs.values()):
-            raise DockerError("docker image rm: conflict: unable to delete (must be forced) - image is being used")
-        del self.imgs[iid]
-
-    def stop(self, cid: str) -> None:
-        self.calls.append(("stop", cid))
-        self.cs[cid]["State"]["Status"] = "exited"
-
-    def remove_container(self, cid: str, volumes: bool = True) -> None:
-        self.calls.append(("rm", cid) if volumes else ("rm (volumes stay)", cid))
-        for n in self.nets.values():
-            n["Containers"].pop(cid, None)
-        if cid in self.fail:
-            raise DockerError("docker rm: device or resource busy")
-        if self.cs[cid]["State"]["Status"] == "running":
-            raise DockerError("docker rm: cannot remove a running container")
-        mounts = self.cs.pop(cid)["Mounts"]
-        if volumes:  # `rm -v`: its anonymous volumes that no other container uses go with it, as Docker does
-            for m in mounts:
-                v = self.vols.get(m.get("Name"))
-                if v and "com.docker.volume.anonymous" in v["Labels"] and not any(
-                        om.get("Name") == v["Name"] for c in self.cs.values() for om in c["Mounts"]):
-                    del self.vols[v["Name"]]
-
-    def remove_network(self, nid: str) -> None:
-        self.calls.append(("network rm", nid))
-        if nid in self.fail:
-            raise DockerError("docker network rm: error while removing network")
-        del self.nets[nid]
-
-    def remove_volume(self, name: str) -> None:
-        self.calls.append(("volume rm", name))
-        if any(m.get("Name") == name for c in self.cs.values() for m in c["Mounts"]):
-            raise DockerError("docker volume rm: volume is in use")
-        del self.vols[name]
-
-
+from .harness import T0, FakeDocker, git, iso
 
 class FakeEngine:
     def __init__(self):
@@ -229,6 +67,10 @@ class World:
         self.events = EventLog(self.cfg.paths.events, self.cfg.project)
         self.cleanup = self.make()
 
+    def close(self) -> None:
+        self.events.close()
+        self.store.close()
+
     def make(self) -> Cleanup:
         def kill(p: Proc) -> str:
             self.killed.append(p.pid)
@@ -269,8 +111,7 @@ class World:
 def world(tmp_path):
     w = World(tmp_path)
     yield w
-    w.events.close()
-    w.store.close()
+    w.close()
 
 
 def compose(ws: Path, project: str, repo: str = "web") -> dict:
@@ -1126,9 +967,7 @@ def test_an_overdue_pass_goes_before_the_next_ticket_and_lets_it_start(tmp_path,
     ACME-2's start refuse a dirty tree) is cleared in the first free moment, before ACME-2 is taken."""
     from arceus_runner.config import CleanupConfig
 
-    from .test_delivery import World as DeliveryWorld
-    monkeypatch.setattr("arceus_runner.health.shutil.which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr("arceus_runner.bulava._writable_by_us", lambda root: [])
+    from .harness import World as DeliveryWorld
     w = DeliveryWorld(tmp_path, secrets)
     docker = FakeDocker()
     cfg = w.cfg.model_copy(update={"cleanup": CleanupConfig(mode="act")})
@@ -1162,8 +1001,7 @@ def test_an_overdue_pass_goes_before_the_next_ticket_and_lets_it_start(tmp_path,
         assert not (w.repo / "debug.log").exists()
         assert "debug.log" in git(w.repo, "show", "--name-only", "--format=", "stash@{0}^3")
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 @pytest.mark.skipif(not os.environ.get("ARCEUS_REAL_DOCKER"), reason="set ARCEUS_REAL_DOCKER=1 on a host with Docker")
@@ -1208,8 +1046,7 @@ def test_real_docker_removes_only_what_a_finished_task_labelled(tmp_path):
             for i in ids:
                 subprocess.run(["docker", *(["rm", "-f"] if kind == "container" else [kind, "rm"]), i],
                                capture_output=True)
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 @pytest.mark.skipif(not os.environ.get("ARCEUS_REAL_DOCKER"), reason="set ARCEUS_REAL_DOCKER=1 on a host with Docker")
@@ -1277,8 +1114,7 @@ def test_real_docker_releases_only_what_a_waiting_task_marked_disposable(tmp_pat
             for i in ids:
                 subprocess.run(["docker", *(["rm", "-f", "-v"] if kind == "container" else [kind, "rm"]), i],
                                capture_output=True)
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 @pytest.mark.skipif(not os.environ.get("ARCEUS_REAL_DOCKER"), reason="set ARCEUS_REAL_DOCKER=1 on a host with Docker")
@@ -1333,8 +1169,7 @@ def test_real_docker_removes_only_the_anonymous_volumes_a_finished_tasks_contain
                        capture_output=True)
         for v in made:
             subprocess.run(["docker", "volume", "rm", v], capture_output=True)
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_cli_plans_without_changing_anything_and_acts_when_asked(tmp_path, monkeypatch, capsys):
@@ -1705,8 +1540,7 @@ def test_observe_removes_nothing_even_when_a_person_asks_for_act(tmp_path, monke
     monkeypatch.setattr("arceus_runner.loop.Docker", lambda: w.docker)
     assert cli.main(["--config", str(tmp_path / "config.yaml"), "cleanup", "--act"]) == 1
     assert "mode: observe" in capsys.readouterr().err and w.docker.calls == []
-    w.events.close()
-    w.store.close()
+    w.close()
 
 
 def test_a_folder_swapped_in_after_the_checks_is_kept_with_what_is_in_it(tmp_path, monkeypatch):
@@ -1858,8 +1692,7 @@ def test_mount_id_reads_fdinfo(tmp_path):
 def waiting_world(tmp_path):
     w = World(tmp_path, release_after="3d")
     yield w
-    w.events.close()
-    w.store.close()
+    w.close()
 
 
 def worked(w: World, key: str, start: datetime, end: datetime) -> None:
@@ -2011,8 +1844,7 @@ def test_report_mode_lists_a_waiting_tasks_things_and_removes_nothing(tmp_path):
             "acme2-app:dev": "remove"}
         assert (w.docker.cs, w.docker.vols, w.docker.nets) == before and w.docker.calls == []
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_without_release_after_a_waiting_task_keeps_everything(world):
@@ -2163,8 +1995,7 @@ def test_prune_unowned_volumes_removes_them_host_wide_when_asked(tmp_path):
         assert w.items(result) == {f"anonymous volume {stranger[:12]}": ("remove", "done")}
         assert "`prune_unowned_volumes` is on" in result["planned"][0]["why"] and kept in w.docker.vols
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_a_waiting_tasks_volume_goes_only_if_its_container_was_marked_disposable(waiting_world):
@@ -2270,8 +2101,7 @@ def test_without_orphaned_volumes_after_they_are_only_counted(tmp_path):
         [count] = [i for i in result["unknown"] if i["name"] == "1 anonymous volumes"]
         assert "`docker volume prune` removes these" in count["why"]
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
     with pytest.raises(ValueError, match="at least 1h"):
         config(tmp_path, orphaned_volumes_after="10m")
 
@@ -2331,8 +2161,7 @@ def test_old_untagged_images_go_and_those_a_container_or_a_protection_holds_stay
     assert "otherteam/api:1" in why  # tagged, no task label: reported while unused_images_after is off
     # Docker's own count before the rule and after it: the one image's 700 MB.
     assert result["freed_by_rule"] == {"dangling_images": 700_000_000}
-    w.events.close()
-    w.store.close()
+    w.close()
 
 
 def test_tagged_images_without_a_task_label_stay_while_unused_images_after_is_off(world):
@@ -2364,8 +2193,7 @@ def test_unused_images_after_removes_old_tagged_images_and_never_a_protected_one
                            "sha256:task"}
     assert result["freed_by_rule"] == {"unused_images": 400_000_000}
     assert w.unknown(result) == {"python:3.12", "stopped"}  # protected images are not even listed
-    w.events.close()
-    w.store.close()
+    w.close()
 
 
 def test_the_age_rules_change_nothing_in_report_mode_or_while_a_task_works(tmp_path):
@@ -2378,8 +2206,7 @@ def test_the_age_rules_change_nothing_in_report_mode_or_while_a_task_works(tmp_p
     assert w.items(result) == {"build cache": ("prune", "planned"), "untagged image untagged": ("remove", "planned"),
                                "python:3.12": ("remove", "planned")}
     assert w.docker.calls == [] and "freed_by_rule" not in result
-    w.events.close()
-    w.store.close()
+    w.close()
 
     w = World(tmp_path / "act", unused_images_after="7d")
     w.task("ACME-3", "dispatched")
@@ -2389,8 +2216,7 @@ def test_the_age_rules_change_nothing_in_report_mode_or_while_a_task_works(tmp_p
     # A task works: an independent pass touches only what cannot be its own. A host-wide rule cannot promise that.
     result = w.cleanup.run("independent", "daily", w.store.task("ACME-3"))
     assert w.items(result) == {} and w.docker.calls == [] and "freed_by_rule" not in result
-    w.events.close()
-    w.store.close()
+    w.close()
 
 
 def test_a_second_look_keeps_an_image_tagged_labelled_or_protected_since_the_plan(tmp_path):
@@ -2419,8 +2245,7 @@ def test_a_second_look_keeps_an_image_tagged_labelled_or_protected_since_the_pla
     assert errors == []
     assert set(d.imgs) == {"sha256:tagged-since", "sha256:labelled-since", "sha256:protected-since",
                            "sha256:tags-moved"}
-    w.events.close()
-    w.store.close()
+    w.close()
 
 
 def test_what_a_rule_freed_is_only_what_docker_says(world, monkeypatch):
@@ -2464,8 +2289,7 @@ def test_last_pass_and_metrics_keep_what_each_rule_freed(tmp_path, capsys, monke
     assert metrics.registry.get_sample_value("runner_cleanup_rule_freed_bytes", {"rule": "build_cache"}) == 1.8e9
     assert metrics.registry.get_sample_value("runner_cleanup_rule_freed_bytes", {"rule": "dangling_images"}) == 0
     assert metrics.registry.get_sample_value("runner_cleanup_rule_freed_bytes", {"rule": "unused_images"}) is None
-    w.events.close()
-    w.store.close()
+    w.close()
     # Read back from the database by another process, as `cleanup --last` does after a restart.
     raw = example_raw()
     raw.pop("slack")
@@ -2496,8 +2320,7 @@ def test_the_build_cache_off_is_reported_and_untagged_images_off_are_counted(tmp
     assert w.items(result) == {} and w.docker.calls == []
     assert why["build cache"].endswith("`build_cache_after` is off: `docker builder prune` by hand")
     assert why["1 untagged images"].endswith("`dangling_images_after` is off")
-    w.events.close()
-    w.store.close()
+    w.close()
 
 
 def test_docker_prunes_the_build_cache_by_hours_and_reads_what_it_reclaimed(tmp_path):
@@ -2617,8 +2440,7 @@ def test_real_docker_age_rules_in_a_throwaway_daemon(tmp_path, monkeypatch):
         assert run("system", "df", "--format", "{{if eq .Type \"Build Cache\"}}{{.Size}}{{end}}").strip() == "0B"
     finally:
         if w:
-            w.events.close()
-            w.store.close()
+            w.close()
         # `-v`: the daemon's own /var/lib/docker is an anonymous volume of the dind image. The image goes too
         # when this test pulled it: the host is left as it was.
         host = {k: v for k, v in os.environ.items() if k != "DOCKER_HOST"}
@@ -2654,8 +2476,7 @@ def test_a_measurement_docker_did_not_give_is_unknown_never_freed(tmp_path, caps
     metrics = Metrics()
     metrics.update_cleanup(w.cleanup)
     assert metrics.registry.get_sample_value("runner_cleanup_rule_freed_bytes", {"rule": "dangling_images"}) is None
-    w.events.close()
-    w.store.close()
+    w.close()
 
     raw = example_raw()
     raw.pop("slack")
@@ -2702,8 +2523,7 @@ def test_an_image_removal_cut_or_failed_after_it_began_freed_an_unknown_amount(t
     metrics = Metrics()
     metrics.update_cleanup(w.cleanup)
     assert metrics.registry.get_sample_value("runner_cleanup_rule_freed_bytes", {"rule": rule}) is None
-    w.events.close()
-    w.store.close()
+    w.close()
     raw = example_raw()
     raw.pop("slack")
     raw["health"].pop("devstack_check", None)

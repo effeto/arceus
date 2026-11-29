@@ -12,17 +12,11 @@ import pytest
 from arceus_runner.cleanup import Cleanup
 from arceus_runner.gitops import Git
 
-from .test_cleanup import FakeDocker
-from .test_delivery import World, take
+from .harness import FakeDocker
+from .harness import take, World
 from .test_review import fix_and_settle, later, published, sends
 
 GONE = {"arceus.disposable": "true"}
-
-
-@pytest.fixture(autouse=True)
-def no_real_tools(monkeypatch):
-    monkeypatch.setattr("arceus_runner.health.shutil.which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr("arceus_runner.bulava._writable_by_us", lambda root: [])
 
 
 @pytest.fixture
@@ -31,8 +25,7 @@ def w(tmp_path, secrets):
     world.docker = FakeDocker()
     with_cleanup(world)
     yield world
-    world.events.close()
-    world.store.close()
+    world.close()
 
 
 def with_cleanup(w: World) -> None:

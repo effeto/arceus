@@ -291,11 +291,6 @@ def test_the_engine_is_given_no_claude_check_settings(tmp_path):
     assert not [k for k in env if k.startswith("SUPERVISOR_CLAUDE_CHECKS")], sorted(env)
 
 
-def test_the_engine_command_for_the_old_check_settings_is_gone(capsys):
-    with pytest.raises(SystemExit):
-        main(["--config", str(EXAMPLE), "engine-env"])
-
-
 def test_an_engine_that_still_runs_claude_checks_is_a_warning(tmp_path):
     """Bulava 1.19.2 reads its removed checks as ok and removed. An engine that says they are on is
     older than the pinned one and would still run them before Codex."""

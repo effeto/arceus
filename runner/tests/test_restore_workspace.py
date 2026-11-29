@@ -10,12 +10,9 @@ import pytest
 
 from arceus_runner.gitops import Git, GitError, restore_workspace
 
+from .harness import git
+
 BRANCH = "arceus-qa/7"
-
-
-def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
-                          capture_output=True, text=True).stdout.strip()
 
 
 def init(path: Path) -> None:

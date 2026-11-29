@@ -12,23 +12,9 @@ import pytest
 
 from arceus_runner.http import ServiceError
 
-from .test_delivery import NOW, World, git, take
+from .harness import git, NOW, take, World
 
 DEBOUNCE = timedelta(minutes=6)
-
-
-@pytest.fixture(autouse=True)
-def no_real_tools(monkeypatch):
-    monkeypatch.setattr("arceus_runner.health.shutil.which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr("arceus_runner.bulava._writable_by_us", lambda root: [])
-
-
-@pytest.fixture
-def w(tmp_path, secrets):
-    world = World(tmp_path, secrets)
-    yield world
-    world.events.close()
-    world.store.close()
 
 
 def published(w: World) -> str:

@@ -16,13 +16,12 @@ pytest.importorskip("starlette")
 from arceus_runner.config import load_config  # noqa: E402
 from arceus_runner.console.cli import _read_dirs  # noqa: E402
 from arceus_runner.console.store import ConsoleStore  # noqa: E402
-from arceus_runner.console.web import Settings  # noqa: E402
 from arceus_runner.db import ReviewStore  # noqa: E402
 from arceus_runner.texts import PROJECT_NOTES_LIMIT, ProjectNotesError, project_notes  # noqa: E402
 from arceus_runner.workspace_run import MAX_INSTRUCTIONS, read_instructions  # noqa: E402
 
 from tests.conftest import example_raw  # noqa: E402
-from tests.test_console_auth import csrf_of, make_admin, signed_in  # noqa: E402
+from tests.test_console_auth import console_raw, console_settings, csrf_of, make_admin, signed_in  # noqa: E402
 from tests.test_console_qa import person  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("cheap_passwords")  # see conftest
@@ -33,15 +32,12 @@ SECOPS = "/secops/instructions/"
 
 @pytest.fixture
 def w(tmp_path: Path):
-    raw = example_raw()
-    raw["paths"] = {"db": str(tmp_path / "runner.db"), "secrets": str(tmp_path / "secrets.env"),
-                    "project_notes": str(tmp_path / "project-notes.md")}
+    raw = console_raw(tmp_path, project_notes=str(tmp_path / "project-notes.md"))
     raw["qa"] = {"instructions": str(tmp_path / "qa" / "instructions.md")}
     raw["architect"] = {"instructions": str(tmp_path / "architect" / "instructions.md")}
     raw["secops"] = {"instructions": str(tmp_path / "secops" / "instructions.md")}
-    config = tmp_path / "config.yaml"
-    config.write_text(yaml.safe_dump(raw))
-    settings = Settings(config_path=config, db_path=tmp_path / "console" / "console.db")
+    settings = console_settings(tmp_path, raw)
+    config = settings.config_path
     make_admin(settings)
     ReviewStore(tmp_path / "runner.db").close()
     (tmp_path / "qa").mkdir()

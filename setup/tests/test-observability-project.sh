@@ -3,8 +3,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$(mktemp -d /tmp/arceus-obs-test.XXXXXX)"; trap 'rm -rf "$T"' EXIT
-fails=0
-check() { if eval "$2"; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); fi; }
+. "$HERE/lib.sh"
 die() { echo "die: $*" >&2; exit 1; }
 
 eval "$(sed -n '/^obs_project() {/p; /^obs_metrics_port() {/p; /^obs_render() {/,/^}/p; /^obs_rendered_ok() {/,/^}/p' \
@@ -66,4 +65,4 @@ obs_render "$T/raw"
 check "without a readable config.yaml the repository's files stay as they are" \
   "diff -rq '$REPO_DIR/observability/grafana/dashboards' '$T/raw/grafana/dashboards' >/dev/null && cmp -s '$REPO_DIR/observability/prometheus.yml' '$T/raw/prometheus.yml'"
 
-[ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
+finish

@@ -15,24 +15,18 @@ from prometheus_client import generate_latest  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from arceus_runner.console import status  # noqa: E402
-from arceus_runner.console.web import Settings, create_app  # noqa: E402
+from arceus_runner.console.web import create_app  # noqa: E402
 from arceus_runner.db import ReviewStore  # noqa: E402
 from arceus_runner.metrics import Metrics  # noqa: E402
-
-from tests.conftest import example_raw  # noqa: E402
-from tests.test_console_auth import make_admin, post, signed_in, register, user_id  # noqa: E402
+from tests.test_console_auth import console_raw, console_settings, make_admin, post, register, signed_in, user_id  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("cheap_passwords")  # see conftest
 
 
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch):
-    raw = example_raw()
-    raw["paths"] = {"db": str(tmp_path / "runner.db"), "secrets": str(tmp_path / "secrets.env"),
-                    "events": str(tmp_path / "events.jsonl")}
-    config = tmp_path / "config.yaml"
-    config.write_text(yaml.safe_dump(raw))
-    settings = Settings(config_path=config, db_path=tmp_path / "console" / "console.db")
+    raw = console_raw(tmp_path, events=str(tmp_path / "events.jsonl"))
+    settings = console_settings(tmp_path, raw)
     make_admin(settings)
 
     class World:

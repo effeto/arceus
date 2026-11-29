@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from .test_delivery import World, git
+from .harness import git, World
 
 ENGINE = os.environ.get("ARCEUS_REAL_ENGINE")
 # Read before any test patches shutil.which (no_real_tools patches the module itself, not a copy of it).
@@ -28,12 +28,9 @@ pytestmark = pytest.mark.skipif(not ENGINE, reason="set ARCEUS_REAL_ENGINE to th
 
 
 @pytest.fixture(autouse=True)
-def no_real_tools(monkeypatch):
-    monkeypatch.setattr("arceus_runner.health.shutil.which", lambda name: f"/usr/bin/{name}")
+def no_real_tools(no_real_tools, monkeypatch):
     # The worker here is `cat`: whether Claude is signed in on this machine does not matter.
     monkeypatch.setattr("arceus_runner.loop.engine_doctor", lambda engine: [])
-    # On a server the engine is root's; a checkout on a Mac is the developer's own, and that is not under test.
-    monkeypatch.setattr("arceus_runner.bulava._writable_by_us", lambda root: [])
 
 
 @pytest.fixture
@@ -63,8 +60,7 @@ def _world(tmp_path, secrets, settings=None, **env_over):
                    capture_output=True)
     subprocess.run(["pkill", "-f", str(stub)], capture_output=True)
     shutil.rmtree(tmux_dir, ignore_errors=True)
-    world.events.close()
-    world.store.close()
+    world.close()
 
 
 def settle(w: World, task_id: str, disposition: str, outcome: dict) -> None:

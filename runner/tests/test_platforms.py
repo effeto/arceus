@@ -12,7 +12,7 @@ from arceus_runner import platforms
 from arceus_runner.config import Config, TrackerTags
 
 from .conftest import example_raw
-from .test_delivery import World, git, no_real_tools  # noqa: F401  (fixture)
+from .harness import git, World
 
 MAPPED = {"android": ["acme-theme"], "ios": ["acme-platform"]}
 
@@ -21,16 +21,14 @@ MAPPED = {"android": ["acme-theme"], "ios": ["acme-platform"]}
 def mapped(tmp_path, secrets):
     world = World(tmp_path, secrets, settings={"tracker": {"platforms": MAPPED}})
     yield world
-    world.events.close()
-    world.store.close()
+    world.close()
 
 
 @pytest.fixture
 def plain(tmp_path, secrets):
     world = World(tmp_path, secrets)
     yield world
-    world.events.close()
-    world.store.close()
+    world.close()
 
 
 def tagged(w: World, *tags: str) -> str:
@@ -98,8 +96,7 @@ def test_a_mapped_repository_outside_the_workspace_is_said_so(tmp_path, secrets)
         tagged(w, "android")
         assert "`acme-infra` (not in your workspace)" in brief(w)
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_tags_reach_the_agent_without_a_platform_map(plain):
@@ -212,8 +209,7 @@ def test_the_code_reviewer_reads_the_tags_as_requirements(tmp_path):
         assert "Report a tagged platform without its change as a blocker" in text
         assert "Do the work there" not in text
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
 
 
 def test_the_doctor_fails_a_platform_whose_repository_the_agent_does_not_get(tmp_path, secrets):
@@ -228,5 +224,4 @@ def test_the_doctor_fails_a_platform_whose_repository_the_agent_does_not_get(tmp
         got = {c.name: c.status for c in check_platforms(w.cfg, host)}
         assert got == {"tracker.platforms.android": "ok", "tracker.platforms.ios": "fail"}
     finally:
-        w.events.close()
-        w.store.close()
+        w.close()
