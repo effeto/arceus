@@ -116,6 +116,20 @@ def test_the_shipped_prompt_has_the_character_and_keeps_the_rules():
     assert "honestly say it's a legend and you're an AI assistant" in prompt and "don't guess the name" in prompt
 
 
+def test_a_turn_that_breaks_says_so_in_the_chat_and_logs_where(tmp_path, monkeypatch, caplog):
+    async def broken(cfg, prompt, session, new_session=None, env=None, **kw):
+        raise RuntimeError("the stream ended mid-word")
+        yield  # noqa: unreachable - an async generator
+    monkeypatch.setattr(server, "run_turn", broken)
+    with TestClient(server.build(cfg(tmp_path))) as client:
+        cid = client.post("/assistant/api/conversations", headers=H).json()["id"]
+        client.post(f"/assistant/api/conversations/{cid}/messages", headers=H, json={"text": "hi"})
+        conv = wait_idle(client, cid)
+        assert conv["messages"][-1]["text"] == "Internal assistant error: RuntimeError."
+    [rec] = [r for r in caplog.records if cid in r.getMessage()]
+    assert rec.exc_info and "the stream ended mid-word" in str(rec.exc_info[1])
+
+
 def test_text_before_a_tool_call_stays_in_the_saved_reply(tmp_path, monkeypatch):
     """Claude's `result` holds only the text after its last tool call. The reply people watched being written,
     the analysis before the draft included, is what is saved, with the parts as separate paragraphs."""

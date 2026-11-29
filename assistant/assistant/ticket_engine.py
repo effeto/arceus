@@ -118,9 +118,13 @@ class TicketEngine:
         if r.returncode != 0:
             return None
         try:
-            return json.loads(r.stdout)
+            got = json.loads(r.stdout)
         except json.JSONDecodeError:
+            got = None
+        if not isinstance(got, dict):  # not a record this can read: asked again on the next poll
+            log.warning("fa-ticket-engine show %s: not a task record: %s", task_id, (r.stdout or "").strip()[:300])
             return None
+        return got
 
     def report(self, task_id: str, task: dict) -> tuple[str, str, str]:
         """A settled investigation: (the report, checked, Codex's remaining notes). Raises when there is none."""

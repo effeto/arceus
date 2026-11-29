@@ -39,6 +39,8 @@ from assistant.slack import SlackBridge, SlackConfig
 from assistant.status import Status
 from assistant.status import outcome as status_outcome
 
+log = logging.getLogger("assistant.server")
+
 HERE = Path(__file__).resolve().parent
 QUIET_NOTE = ("[This is a shared Slack thread, and in these messages nobody tagged you or called you by name. People here "
               "talk among themselves, but they may address you without a tag too. Answer in words if the question is for "
@@ -283,7 +285,7 @@ class App:
             try:
                 hook(cid)
             except Exception:  # noqa: BLE001 - a listener must never break the chat
-                logging.getLogger("assistant.server").exception("after-turn hook failed")
+                log.exception("after-turn hook failed")
 
     def visible(self, conv: Conversation | None, who: str) -> bool:
         """Everyone allowed in sees every conversation, except a Slack direct message: only its own person."""
@@ -468,6 +470,7 @@ class App:
                     self._release(cid, turn)
                     turn.publish({"type": "error", "message": msg.public()})
         except Exception as e:  # noqa: BLE001 - the chat must hear about anything that went wrong
+            log.exception("answering in conversation %s failed", cid)
             msg = self.store.add_message(cid, "system", f"Internal assistant error: {type(e).__name__}.",
                                          meta={"error": True, **covered})
             self._release(cid, turn)
@@ -839,17 +842,17 @@ class App:
                 await asyncio.to_thread(self.ticket_step)
                 self.tell_findings()
             except Exception:  # noqa: BLE001 - one bad step must not stop the drafts that come after it
-                pass
+                log.exception("a ticket step failed")
             await asyncio.sleep(self.s.ticket_engine.poll_s)
 
     def ticket_step(self) -> None:
         """One engine task at a time, tickets and investigations alike, in the order they were asked for."""
         for d in self.store.preparing():
             if d.prep_task:
-                self._poll_ticket(d)
+                self._isolated(self._poll_ticket, d, "draft", d.prep_task)
         for inv in self.store.investigations_in("running"):
             if inv.prep_task:
-                self._poll_investigation(inv)
+                self._isolated(self._poll_investigation, inv, "investigation", inv.prep_task)
         if any(d.prep_task for d in self.store.preparing()) or \
                 any(i.prep_task for i in self.store.investigations_in("running")):
             return
@@ -878,6 +881,15 @@ class App:
             return
         if got != "busy":
             self.store.prep_started_as(nxt.id, task_id)
+
+    @staticmethod
+    def _isolated(poll, item, what: str, task_id: str) -> None:
+        """One engine task's poll: whatever goes wrong in it is logged with its id and leaves the others to be read.
+        Its record keeps its task, so it is polled again and nothing new starts in the engine's one workspace."""
+        try:
+            poll(item)
+        except Exception:  # noqa: BLE001 - one task's bad answer must not hide the others
+            log.exception("polling %s %s (engine task %s) failed", what, item.id, task_id)
 
     def _conversation_for(self, conversation_id: str, upto: int) -> list[Said]:
         """This conversation only, up to a message: its words and its own attachments."""
@@ -980,7 +992,7 @@ class App:
                     self._release(cid, turn)
                     turn.publish({"type": "error", "message": msg.public()})
         except Exception as e:  # noqa: BLE001 - the chat must hear about anything that went wrong
-            logging.getLogger("assistant.server").exception("telling investigation %s failed", inv.id)
+            log.exception("telling investigation %s failed", inv.id)
             self.store.investigation_tell_failed(inv.id, type(e).__name__)
             msg = self.store.add_message(cid, "system", f"Internal assistant error: {type(e).__name__}.",
                                          meta={"error": True, "investigation": inv.id})
@@ -1044,6 +1056,9 @@ class App:
             return 503, self.store.draft(d.id).public()
         if not self.store.claim_draft(d.id):
             return 409, {"error": "This ticket is already being created or the draft was dismissed."}
+        # The version the claim locked: the draft may have been edited since the caller read it (a Slack press waits
+        # on Slack before it gets here), and no edit lands once it is `creating`.
+        d = self.store.draft(d.id)
         footer = (f"\n\n---\nCreated by the factory assistant from a conversation with {who}"
                   f"{' (' + self.s.project + ')' if self.s.project else ''}. Draft label: {draft_mark(d)}.")
         try:

@@ -210,6 +210,47 @@ def test_a_ticket_codex_accepted_replaces_her_brief(tmp_path, monkeypatch):
         assert client.post(f"/assistant/api/drafts/{d.id}/create", headers=H).status_code == 201
 
 
+def test_an_engine_record_that_is_not_an_object_holds_only_its_own_draft(tmp_path, monkeypatch, caplog):
+    bridge = FakeBridge()
+    client, s = chat(tmp_path, monkeypatch, bridge)
+    with client:
+        app, cid, d1 = proposed(client, s)
+        _, _, d2 = proposed(client, s)
+        app.ticket_step()
+        tid1 = app.store.draft(d1.id).prep_task
+        tid2 = f"fa-{cid[:12]}-{d2.id}"
+        app.store.prep_started_as(d2.id, tid2)  # both with the engine, as after a restart
+        bridge.tasks[tid1] = ["not", "a", "record"]
+        bridge.finish(tid2, review="passed")
+        app.ticket_step()
+        assert app.store.draft(d2.id).state == "draft"  # the one after it was read in the same step
+        assert app.store.draft(d1.id).state == "preparing" and app.store.draft(d1.id).prep_task == tid1
+        assert [c[0] for c in bridge.calls].count("dispatch") == 1  # nothing new while it still holds the workspace
+        assert any(tid1 in r.getMessage() and "not a task record" in r.getMessage() for r in caplog.records)
+        bridge.finish(tid1, review="passed")
+        app.ticket_step()
+        assert app.store.draft(d1.id).state == "draft"
+
+
+def test_one_drafts_failing_poll_is_logged_with_its_task_and_the_next_is_read(tmp_path, monkeypatch, caplog):
+    bridge = FakeBridge()
+    client, s = chat(tmp_path, monkeypatch, bridge)
+    with client:
+        app, cid, d1 = proposed(client, s)
+        _, _, d2 = proposed(client, s)
+        app.ticket_step()
+        tid1 = app.store.draft(d1.id).prep_task
+        app.store.prep_started_as(d2.id, tid2 := f"fa-{cid[:12]}-{d2.id}")
+        bridge.finish(tid1, review="passed")
+        bridge.finish(tid2, review="passed")
+        real = app.engine.result
+        monkeypatch.setattr(app.engine, "result", lambda tid, task: (_ for _ in ()).throw(KeyError("receipt"))
+                            if tid == tid1 else real(tid, task))
+        app.ticket_step()
+        assert app.store.draft(d1.id).state == "preparing" and app.store.draft(d2.id).state == "draft"
+        assert any(f"engine task {tid1}" in r.getMessage() and r.exc_info for r in caplog.records)
+
+
 def test_codex_objections_are_shown_under_the_ticket(tmp_path, monkeypatch):
     bridge = FakeBridge()
     client, s = chat(tmp_path, monkeypatch, bridge)
@@ -611,3 +652,40 @@ def test_another_projects_assistant_is_named_in_its_tasks():
     inv, _ = task_text("fi-1", "research", "Why does it fail?", "", said, question="Why does it fail?",
                        project="Contoso", name="Myron Petrovych")
     assert "Myron Petrovych" in inv and "Olena" not in inv
+
+
+def test_an_investigation_whose_engine_record_is_not_an_object_waits_and_the_draft_beside_it_is_read(tmp_path, monkeypatch,
+                                                                                                      caplog):
+    bridge = FakeBridge()
+    client, s = chat(tmp_path, monkeypatch, bridge)
+    with client:
+        app, cid, d = proposed(client, s)
+        _, inv = asked(app)
+        app.store.investigation_started(inv.id, "fi-broken")
+        app.store.prep_started_as(d.id, tid := f"fa-{cid[:12]}-{d.id}")
+        bridge.tasks["fi-broken"] = [1, 2]
+        bridge.finish(tid, review="passed")
+        app.ticket_step()
+        assert app.store.draft(d.id).state == "draft"
+        assert app.store.investigation(inv.id).state == "running" and app.store.investigation(inv.id).prep_task == "fi-broken"
+        assert "dispatch" not in [c[0] for c in bridge.calls]  # the engine's one workspace still holds the investigation
+        assert any("fi-broken" in r.getMessage() for r in caplog.records)
+
+
+def test_a_ticket_step_that_fails_is_logged_and_the_loop_goes_on(tmp_path, monkeypatch, caplog):
+    import asyncio
+    loop_ = server.App._ticket_loop  # chat() swaps the loop out for the tests that step it themselves
+    client, s = chat(tmp_path, monkeypatch, FakeBridge())
+    with client:
+        app = client.app.state.app
+        steps = []
+        monkeypatch.setattr(app, "ticket_step", lambda: steps.append(1) or (_ for _ in ()).throw(RuntimeError("bad step")))
+
+        async def two_steps():
+            task = asyncio.ensure_future(loop_(app))
+            while len(steps) < 2:
+                await asyncio.sleep(0.01)
+            task.cancel()
+        client.portal.call(two_steps)
+    assert len(steps) >= 2  # the loop went on after the first failure
+    assert any(r.getMessage() == "a ticket step failed" and "bad step" in str(r.exc_info[1]) for r in caplog.records)

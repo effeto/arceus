@@ -356,6 +356,31 @@ def test_a_draft_card_and_its_button_make_one_ticket(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
+def test_a_press_in_slack_creates_the_draft_as_saved_while_slack_was_asked_who_pressed(tmp_path, monkeypatch):
+    async def go():
+        app, bridge, web, _ = make(tmp_path, monkeypatch)
+        made = []
+        monkeypatch.setattr(server.App, "_create", lambda self, d, footer: made.append((d.summary, d.description)) or
+                            {"key": "NWND-9", "url": "https://yt/NWND-9", "tagged": None, "board": None})
+        monkeypatch.setattr(type(app.s.youtrack), "ready", property(lambda self: True))
+        bridge.receive(dm("make a ticket"))
+        await settle(app, bridge)
+        cid = app.store.slack_links()[0].conversation_id
+        d = app.store.add_draft(cid, "bug", "Original", "first text")
+        app.store.attach_drafts(cid, app.store.messages(cid)[-1].id)
+        real = bridge.person
+
+        async def edited_meanwhile(user):
+            app.store.edit_draft(d.id, "bug", "Edited", "saved in the web chat", "dana@x.com")
+            return await real(user)
+        monkeypatch.setattr(bridge, "person", edited_meanwhile)
+        await bridge._interact({"type": "block_actions", "user": {"id": "UDANA"}, "channel": {"id": "D1"},
+                                "actions": [{"action_id": "fa_create", "value": str(d.id)}]})
+        assert made == [("Edited", "saved in the web chat")]
+        await bridge.stop()
+    asyncio.run(go())
+
+
 def test_a_slack_dm_is_seen_in_the_web_chat_only_by_its_person(tmp_path):
     s = settings(tmp_path)
     s.allowed_users = ["dana@x.com", "serhii@x.com"]
