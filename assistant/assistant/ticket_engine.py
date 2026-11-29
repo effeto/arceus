@@ -46,7 +46,8 @@ class EngineError(Exception):
 
 
 class EngineUnreachable(EngineError):
-    """The bridge did not answer (it could not run, or timed out): nothing is known, so it is asked again."""
+    """The bridge did not answer, or not in a way that can be read (it could not run, timed out, failed, wrote
+    something else): nothing is known, so it is asked again."""
 
 
 @dataclass
@@ -118,18 +119,19 @@ class TicketEngine:
         raise EngineError("the check did not take the ticket")
 
     def task(self, task_id: str) -> dict | None:
+        """The engine's record of the task; None only when the engine says it has no such task. Anything else that
+        is not a record raises EngineUnreachable: the task's state is not known."""
         r = self._call("show", task_id)
-        if r.returncode != 0:  # the engine has no readable record of it
-            log.warning("fa-ticket-engine show %s: exit %s: %s", task_id, r.returncode,
-                        (r.stderr or r.stdout or "").strip()[:300])
+        if r.returncode == 1 and f"задачі {task_id} немає" in (r.stderr or ""):  # the engine's words for an unknown id
             return None
+        if r.returncode != 0:
+            raise EngineUnreachable(f"show {task_id}: exit {r.returncode}: {(r.stderr or r.stdout or '').strip()[:300]}")
         try:
             got = json.loads(r.stdout)
         except json.JSONDecodeError:
             got = None
-        if not isinstance(got, dict):  # not a record this can read: asked again on the next poll
-            log.warning("fa-ticket-engine show %s: not a task record: %s", task_id, (r.stdout or "").strip()[:300])
-            return None
+        if not isinstance(got, dict):
+            raise EngineUnreachable(f"show {task_id}: not a task record: {(r.stdout or '').strip()[:300]}")
         return got
 
     def report(self, task_id: str, task: dict) -> tuple[str, str, str]:
@@ -141,6 +143,8 @@ class TicketEngine:
         """A settled task as a ticket. Raises when there is nothing the person can use."""
         receipt = task.get("receipt") or {}
         r = self._call("artifact", task_id)
+        if r.returncode not in (0, 3):  # 3: no artifact written; anything else is a failure to read it
+            raise EngineUnreachable(f"artifact {task_id}: exit {r.returncode}: {(r.stderr or '').strip()[:300]}")
         text = (r.stdout or "").strip() if r.returncode == 0 else ""
         if not text:
             raise EngineError(f"the ticket was not finished in time: {why_words(task)}")

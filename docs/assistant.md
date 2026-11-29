@@ -52,8 +52,8 @@ browser ─https─▶ console nginx ─ /assistant/ ─▶ auth_request /_conso
   research result. The ticket then replaces the brief: `checked: passed`, or `notes` with Codex's remaining objections
   under it. When the engine cannot (no sign-in, Codex away, nothing written, session lost, over `timeout`) her brief
   stays, `checked: unchecked`, with the reason. A check given up on (over `timeout`, or its draft dismissed) still
-  holds the engine until the engine says it is over, so nothing new refreshes the code under it; an engine that does not
-  answer is asked again, never read as an answer. Measured: about 2 minutes; Codex caught decisions she had attributed to
+  holds the engine until the engine says it is over or has no such task, so nothing new refreshes the code under it; an
+  answer that cannot be read (a failed `show`, an `artifact` that fails to read) is asked again, never taken as one. Measured: about 2 minutes; Codex caught decisions she had attributed to
   the manager. The engine runs as its own Linux user (`ENGINE_USER`) that cannot read the assistant's database, tokens
   or the factory's secrets; it has a copy of the code mirror that root refreshes before every ticket. The assistant
   reaches it only through `/usr/local/bin/fa-ticket-engine` (`sudo -n`; `assistant.ticket_engine.bridge`). Setup:
@@ -77,7 +77,7 @@ browser ─https─▶ console nginx ─ /assistant/ ─▶ auth_request /_conso
   turn answers (the server hands their ids to her tools), and `call_expert` sends the `expert` a Slack message. Everyone else gets a note only they see. Every message is written down before Slack is told it
   arrived, so a resend or a restart never loses or repeats it; messages sent while she is answering are answered
   together. 👀 goes on the message at once and comes off with her answer. Ticket drafts come as cards with
-  "Create ticket" / "Dismiss"; the button checks who pressed it and makes the ticket once, from the draft as saved when the press is taken. Conversations from Slack
+  "Create ticket" / "Dismiss"; the button checks who pressed it and makes the ticket once, from the draft as it was when pressed. Conversations from Slack
   are read-only in the web chat. Tokens: `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN` in `assistant.env` (600), read by
   the server only, never put in its environment, denied to Claude.
 

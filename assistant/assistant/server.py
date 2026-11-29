@@ -894,7 +894,8 @@ class App:
             self.store.prep_started_as(nxt.id, task_id)
 
     def _release_if_over(self, task_id: str) -> None:
-        """A task nobody follows any more holds the workspace until the engine has no record of it or says it is over."""
+        """A task nobody follows any more holds the workspace until the engine says it has no such task or that it is
+        over; a state it cannot tell (EngineUnreachable) keeps it held."""
         if self.engine is None:
             self.store.release_engine_task(task_id)
             return
@@ -1083,13 +1084,8 @@ class App:
             return 503, self.store.draft(d.id).public()
         if not self.store.claim_draft(d.id):
             return 409, {"error": "This ticket is already being created or the draft was dismissed."}
-        # `d` is the draft as it was when the button was pressed; no edit lands once it is `creating`. One saved in
+        # `d` is the draft as it was when the button was pressed, and that is what the ticket gets: an edit saved in
         # between (a Slack press waits on Slack before it gets here) is text the person who pressed never saw.
-        now = self.store.draft(d.id)
-        if (now.kind, now.summary, now.description) != (d.kind, d.summary, d.description):
-            self.store.draft_failed(d.id, "The draft was changed after the button was pressed. Check it and press "
-                                          "again.")
-            return 409, {"error": "The draft was changed after you pressed the button. Check it and press again."}
         footer = (f"\n\n---\nCreated by the factory assistant from a conversation with {who}"
                   f"{' (' + self.s.project + ')' if self.s.project else ''}. Draft label: {draft_mark(d)}.")
         try:
@@ -1107,7 +1103,8 @@ class App:
         except Exception as e:  # noqa: BLE001 - the draft must come back, never stay "creating"
             self.store.draft_failed(d.id, f"The ticket was not created: internal error ({type(e).__name__}).")
             return 500, self.store.draft(d.id).public()
-        self.store.draft_created(d.id, made["key"], made["url"], made.get("tagged"), who, made.get("board"))
+        self.store.draft_created(d.id, made["key"], made["url"], made.get("tagged"), who, made.get("board"),
+                                 sent=(d.kind, d.summary, d.description))
         return 201, self.store.draft(d.id).public()
 
     def _edit_footer(self, d: Draft, who: str) -> str:

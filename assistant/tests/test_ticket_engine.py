@@ -5,6 +5,7 @@ import subprocess
 import time
 from pathlib import Path
 
+import pytest
 from starlette.testclient import TestClient
 
 from assistant import server, tools_mcp
@@ -67,7 +68,7 @@ class FakeBridge:
             return out(0, 'TIER=dispatched\n{"task_id": "%s"}' % tid)
         if args[0] == "show":
             t = self.tasks.get(args[1])
-            return out(0, json.dumps(t)) if t else out(1, "", "no task")
+            return out(0, json.dumps(t)) if t else out(1, "", f"задачі {args[1]} немає")
         if args[0] == "artifact":
             a = self.artifacts.get(args[1])
             return out(0, a) if a else out(3)
@@ -226,7 +227,8 @@ def test_an_engine_record_that_is_not_an_object_holds_only_its_own_draft(tmp_pat
         assert app.store.draft(d2.id).state == "draft"  # the one after it was read in the same step
         assert app.store.draft(d1.id).state == "preparing" and app.store.draft(d1.id).prep_task == tid1
         assert [c[0] for c in bridge.calls].count("dispatch") == 1  # nothing new while it still holds the workspace
-        assert any(tid1 in r.getMessage() and "not a task record" in r.getMessage() for r in caplog.records)
+        assert any(tid1 in r.getMessage() and "not a task record" in str(r.exc_info[1]) for r in caplog.records
+                   if r.exc_info)
         bridge.finish(tid1, review="passed")
         app.ticket_step()
         assert app.store.draft(d1.id).state == "draft"
@@ -765,7 +767,53 @@ def test_a_result_the_engine_did_not_answer_for_is_read_again_and_the_next_draft
         assert app.store.draft(d1.id).checked == "passed"
 
 
-def test_a_show_that_fails_with_a_body_is_logged_with_its_task(caplog):
-    run = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "[1]", "")  # noqa: E731
-    assert TicketEngine(engine_cfg(), run=run).task("fa-x-1") is None
-    assert any("fa-x-1" in r.getMessage() and "exit 1" in r.getMessage() for r in caplog.records)
+def test_only_the_engines_own_words_for_an_unknown_task_are_read_as_no_task():
+    def engine(rc, out="", err=""):
+        return TicketEngine(engine_cfg(), run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, rc, out, err))
+    assert engine(1, err="задачі fa-x-1 немає").task("fa-x-1") is None
+    for rc, out, err in ((1, "[1]", ""), (1, "", "Permission denied"), (0, "[1]", ""), (0, "not json", "")):
+        with pytest.raises(EngineError) as unknown:  # not known: asked again, never read as an answer
+            engine(rc, out, err).task("fa-x-1")
+        assert type(unknown.value).__name__ == "EngineUnreachable"
+
+
+def test_a_check_held_while_the_engine_cannot_say_where_it_is_stays_held(tmp_path, monkeypatch):
+    bridge = FakeBridge()
+    client, s = chat(tmp_path, monkeypatch, bridge)
+    with client:
+        app, cid, d1 = proposed(client, s)
+        _, _, d2 = proposed(client, s)
+        app.ticket_step()
+        tid1 = app.store.draft(d1.id).prep_task
+        assert app.store.dismiss_draft(d1.id, "manager@example.com")
+        real = bridge.__call__
+        for answer in ((1, "[1]", ""), (0, "not json", ""), (1, "", "sudo: a password is required")):
+            app.engine._run = lambda cmd, answer=answer, **kw: (subprocess.CompletedProcess(cmd, *answer)
+                                                                  if cmd[1] == "show" else real(cmd, **kw))
+            app.ticket_step()
+            assert app.store.engine_held() == [tid1] and [c[0] for c in bridge.calls].count("sync") == 1
+        app.engine._run = real
+        bridge.tasks.pop(tid1)  # the engine has no such task any more
+        app.ticket_step()
+        assert app.store.engine_held() == [] and [c[0] for c in bridge.calls].count("dispatch") == 2
+
+
+def test_an_artifact_that_cannot_be_read_is_read_again_and_one_never_written_is_said(tmp_path, monkeypatch, caplog):
+    bridge = FakeBridge()
+    client, s = chat(tmp_path, monkeypatch, bridge)
+    with client:
+        app, cid, d = proposed(client, s)
+        app.ticket_step()
+        tid = app.store.draft(d.id).prep_task
+        bridge.finish(tid, review="passed")
+        real = bridge.__call__
+        app.engine._run = lambda cmd, **kw: (subprocess.CompletedProcess(cmd, 1, "", "cat: input/output error")
+                                             if cmd[1] == "artifact" else real(cmd, **kw))
+        app.ticket_step()
+        assert app.store.draft(d.id).state == "preparing"
+        assert any(tid in r.getMessage() and "input/output error" in str(r.exc_info[1]) for r in caplog.records
+                   if r.exc_info)
+        app.engine._run = real
+        bridge.artifacts.pop(tid)  # exit 3: nothing was written
+        app.ticket_step()
+        assert app.store.draft(d.id).checked == "unchecked" and "not finished" in app.store.draft(d.id).review_notes

@@ -619,11 +619,15 @@ class Store:
             self._db.execute("UPDATE drafts SET state='draft', error=? WHERE id=?", (error, draft_id))
 
     def draft_created(self, draft_id: int, key: str, url: str, tagged: str | None, who: str,
-                      board: str | None = None) -> None:
+                      board: str | None = None, sent: tuple[str, str, str] | None = None) -> None:
+        """`sent`: the kind, title and text the ticket got, kept as the draft's own (an edit saved while it was being
+        created did not reach the ticket)."""
         with self._lock:
             self._db.execute("UPDATE drafts SET state='created', issue_key=?, issue_url=?, tagged=?, board=?, "
                              "acted_by=?, acted_at=?, error=NULL WHERE id=?",
                              (key, url, tagged, board, who, time.time(), draft_id))
+            if sent:
+                self._db.execute("UPDATE drafts SET kind=?, summary=?, description=? WHERE id=?", (*sent, draft_id))
 
     def dismiss_draft(self, draft_id: int, who: str) -> bool:
         """Put aside. A draft put aside while the engine still checks it leaves its task held (engine_held)."""

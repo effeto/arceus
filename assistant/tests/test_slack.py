@@ -356,7 +356,7 @@ def test_a_draft_card_and_its_button_make_one_ticket(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
-def test_a_draft_changed_while_slack_said_who_pressed_is_not_created_until_pressed_again(tmp_path, monkeypatch):
+def test_a_press_in_slack_creates_the_draft_as_it_was_when_pressed_once(tmp_path, monkeypatch):
     async def go():
         app, bridge, web, _ = make(tmp_path, monkeypatch)
         made = []
@@ -378,11 +378,10 @@ def test_a_draft_changed_while_slack_said_who_pressed_is_not_created_until_press
         monkeypatch.setattr(bridge, "person", edited_meanwhile)
         press = {"type": "block_actions", "user": {"id": "UDANA"}, "channel": {"id": "D1"},
                  "actions": [{"action_id": "fa_create", "value": str(d.id)}]}
-        await bridge._interact(press)
-        assert made == [] and app.store.draft(d.id).state == "draft"  # neither the old text nor one never seen
-        assert "changed after you pressed" in json.dumps(web.calls)
-        await bridge._interact(press)  # pressed again, on the text there now
-        assert made == [("Edited", "saved in the web chat")] and app.store.draft(d.id).state == "created"
+        await asyncio.gather(bridge._interact(press), bridge._interact(press))
+        assert edits == [True] and made == [("Original", "first text")]  # the text the person pressed on, once
+        got = app.store.draft(d.id)
+        assert got.state == "created" and (got.summary, got.description) == ("Original", "first text")
         await bridge.stop()
     asyncio.run(go())
 
