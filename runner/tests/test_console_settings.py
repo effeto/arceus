@@ -463,7 +463,7 @@ def test_every_duration_written_in_the_file_changes_on_its_own_line_only():
 
 def test_a_setting_the_file_does_not_have_is_added_as_one_line_under_its_section():
     text = EXAMPLE.read_text()
-    assert "stopped_after" not in text
+    assert "\n  stopped_after:" not in text  # named in a comment only
     out = _apply(text, "cleanup", {"cleanup.stopped_after": "45m"})
     assert changed_lines(text, out) == ["+  stopped_after: 45m"]
     assert yaml.safe_load(out)["cleanup"]["stopped_after"] == "45m"

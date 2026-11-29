@@ -24,7 +24,7 @@ code_host:
   group: clients/acme
 ```
 
-The keys at the top of each section (`bot_user`, `allowed_users`, `tags`, `states`; `git_author`, `exclude_repos`, `branch_prefix`, `mr_label`) mean the same for every provider; the rest belong to the type. The advisory register is picked the same way, in `secops.register` ([secops.md](secops.md)).
+These keys mean the same for every provider: in `tracker`, `token_env`, `bot_user`, `allowed_users`, `platforms`, `tags`, `tags_on`, `states` and `progress_comment`; in `code_host`, `token_env`, `bot_user`, `git_author`, `exclude_repos`, `branch_prefix`, `mr_label` and `approver`. The rest belong to the type. The advisory register is picked the same way, in `secops.register` ([secops.md](secops.md)).
 
 ## Adding a tracker or a code host
 

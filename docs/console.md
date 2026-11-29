@@ -25,14 +25,14 @@ console ──reads──▶ the runner's metrics (127.0.0.1:9464)
   read-only, never the run user's home, a folder above it, its hidden folders or the machine's own folders
   (`/etc`, `/var`, `/usr`, `/opt/arceus-*` and the like); setup says so and leaves such a folder out.
 - **What the container protects, and what it does not.** On the host the console would run as the run user,
-  who has passwordless sudo. In the container a bug that reads files (a path the code did not mean to open) finds
+  with its rights (sudo too, where that user has it). In the container a bug that reads files (a path the code did not mean to open) finds
   no sudo and no tokens: `secrets.env` and the rest are empty there, the home's folders are not mounted at all.
   What it does not stop is someone who runs code in the console's process. The console may write `config.yaml`
   and `runner.db`, and both steer the runner: `health.devstack_check` is a shell command the runner runs,
   `tracker.url`/`code_host.url` decide where its tokens go, and a run's brief in `runner.db` reaches the agent,
-  which has sudo. Treat the console's process, and an **admin** account (which may change those settings), as
+  which has the run user's rights. Treat the console's process, and an **admin** account (which may change those settings), as
   control of the VM; give the admin role accordingly, and keep its passwords long.
-- **The security boundary is still the VM.** The agents run as the same user with sudo (`docs/security.md`): they
+- **The security boundary is still the VM.** The agents run as the same user (`docs/security.md`): they
   can read `console.db` and change anything the console can. The console keeps strangers out; it does not keep
   the agents in. People with the QA or architect role write instructions the agent follows (the test and review
   instructions); the architecture reviews' decision notes are screened, those files are not.
@@ -105,7 +105,7 @@ bash setup/checks/console-live.sh https://console.example.com user@vm -p 22 --ow
 While the console is on, the runner no longer serves the old report pages on `qa.port`, `architect.port` and
 `secops.port`: the Slack notice of a finished test run, architecture review or triage run links the report's page in
 the console instead (`public_url` + `/qa/<n>/`, `/architecture/<n>/` or `/secops/<n>/`), and so do `arceus-runner
-qa`, `architect` and `secops`. Signed out, the link opens the sign-in and then that report.
+qa`, `arch` and `secops`. Signed out, the link opens the sign-in and then that report.
 
 ## Home
 

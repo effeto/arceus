@@ -396,3 +396,28 @@ def test_a_backoff_that_starts_past_its_ceiling_or_at_zero_is_refused(backoff):
     raw["http"]["backoff"] = backoff
     with pytest.raises(ValidationError, match="'start' must be more than 0 and no more than 'max'"):
         Config.model_validate(raw)
+
+
+def test_every_key_of_the_schema_is_named_in_its_section_of_the_example():
+    """CLAUDE.md: a key goes into config.py, config/config.example.yaml and its doc together. Each key the schema
+    knows is named in its top-level section of the example, set or in a comment."""
+    import re
+    import typing
+    from pydantic import BaseModel
+
+    text = EXAMPLE.read_text()
+    sections: dict[str, str] = {}
+    # A section is its line and what follows it indented, or commented with the indent kept ("#   key:").
+    for m in re.finditer(r"^#? ?([a-z_]+):[^\n]*\n((?:[ \t][^\n]*\n|#  [^\n]*\n|\n)*)", text, re.M):
+        sections[m.group(1)] = sections.get(m.group(1), "") + m.group(0)
+
+    def keys(model, prefix=""):
+        for name, f in model.model_fields.items():
+            name = f.alias or name  # as config.yaml spells it
+            yield prefix + name
+            for t in (f.annotation, *typing.get_args(f.annotation)):
+                if isinstance(t, type) and issubclass(t, BaseModel):
+                    yield from keys(t, f"{prefix}{name}.")
+    missing = [k for k in keys(Config) if k.split(".")[0] != "type" and not re.search(
+        rf"(^|[\s{{,#]){re.escape(k.split('.')[-1])}\s*:", sections.get(k.split(".")[0], ""), re.M)]
+    assert missing == []

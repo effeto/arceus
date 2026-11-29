@@ -9,9 +9,11 @@ project: acme-shop                     # for logs, metrics, dashboards (a-z, 0-9
 mode: observe
 
 # Where tasks come from. `type`: youtrack, or your own module (docs/integrations.md).
-# Keys up to `states` are common to all trackers; the rest are per type.
+# Common to all trackers: token_env, bot_user, allowed_users, platforms, tags, tags_on, states, progress_comment;
+# the rest are per type.
 tracker:
   type: youtrack
+  # token_env: YOUTRACK_TOKEN          # the variable in secrets.env with its token (each type has a default)
   bot_user: agent-runner               # the bot's login; its comments are ignored
   allowed_users:                       # who may start the agent with the queue tag
     - j.doe
@@ -79,6 +81,7 @@ slack:
   people: {}
   #   j.doe: U012AB3CD
   # alerts_channel: "#acme-agent"     # with SLACK_BOT_TOKEN: `check` verifies the token and the channel
+  # token_env: SLACK_BOT_TOKEN         # that token's variable in secrets.env
   notify:
     summary_every: 30m          # a running task's progress, only when there is some
     summaries_off_hours: false  # false: off-hours summaries wait for the working day
@@ -88,6 +91,8 @@ slack:
     runner_lifecycle: false     # tell runner starts and stops
     restart_quiet: 10m          # starts/stops closer than this are counted, not told one by one
     daily_status: true          # a summary at the start of each working day
+    # routine_expire: 2h        # a summary not sent by then is dropped as stale
+    # expire: 7d                # any other message not sent by then
 
 schedule:
   timezone: Europe/Kyiv
@@ -164,6 +169,7 @@ review_agent:
   # repos:
   #   services/api: {ci_build_jobs: ["build"], ci_test_jobs: ["pytest", "pytest-*"]}
   #   infra/deploy: {build: none}
+  #   docs-site: {tests: none}       # tests not required for this repository
   # attention_paths: changed files always shown to a person (default: auth, permission, crypt, secret, .env).
   # review_hint_paths: files read with extra care (default: CI, Docker, deps, migrations…). See config.py.
   # Pattern without / matches the file name anywhere; ** crosses folders. A list here replaces the default.
@@ -179,7 +185,8 @@ qa:
   reports: ~/arceus/data/qa/runs                   # report.html, result.json, media/ per run
   # workspace: ~/arceus/qa-workspace               # a folder of their own: runs then work beside tickets (qa.md)
   # max_scenarios: 20                              # scenarios that exist at once
-  # schedule: read once, to give the first scenario a schedule when upgrading; scenarios have their own now
+  # schedule: { days: [mon], at: "06:00" }   # read once, to give the first scenario a schedule when upgrading;
+  #                                         # scenarios have their own now
   timeout: 8h                                      # past it the run stops, reported as unfinished
   # What one report keeps; past a limit the rest is left out and the report names it. Raise for long instructions.
   # max_checks: 1000                               # entries of what was checked
@@ -195,6 +202,7 @@ qa:
   # max_cause_chars: 2000
   # max_spec_chars: 1000                           # the requirement's quoted text
   port: 3300                                       # 127.0.0.1 only
+  # address: 127.0.0.1                             # where its own reports page listens; never open it outside
 
 # Optional. The agent reviews the architecture and reports what needs a decision (docs/architect.md).
 # `arceus-runner arch run` or `schedule` (weekly is enough); reads only repositories changed since the last
@@ -214,6 +222,7 @@ architect:
   second_opinion: true           # Codex checks the findings before the report
   second_opinion_timeout: 20m
   port: 3301                     # 127.0.0.1 only
+  # address: 127.0.0.1           # where its own reports page listens; never open it outside
 
 # Optional. The agent reads the code against the open advisories of your advisory register and gives a verdict per
 # advisory and repository (docs/secops.md). `arceus-runner secops run` or `schedule`; changes nothing.
@@ -225,6 +234,7 @@ secops:
   #   advisories: ~/arceus/data/secops/advisories      # one OSV record per .json file
   #   verdicts: ~/arceus/data/secops/verdicts.json     # optional: the OpenVEX document verdicts go to with `post`
   #   author: "ACME Security <security@example.com>"   # the document's author, required with verdicts
+  #   token_env: …                 # a register of your own that needs a token: its variable in secrets.env
   instructions: ~/arceus/data/secops/instructions.md   # optional notes on your stack; setup.sh creates a template
   reports: ~/arceus/data/secops/runs                 # report.html, result.json per run
   # schedule: { days: [sat], at: "03:00" }           # in schedule.timezone
@@ -234,11 +244,13 @@ secops:
   post: false                    # true: the verdicts go to the register; false: they stay in the report
   slack: false                   # true: the project's channel hears the start and the result; false: nothing
   port: 3302                     # 127.0.0.1 only
+  # address: 127.0.0.1           # where its own reports page listens; never open it outside
 
 # Removes what finished tasks left: containers, volumes, dev servers, files, media. Only things tied to a
 # task that is over (label arceus.task=<KEY>, .arceus/<kind>/<KEY>, its branch, or made while it held the
 # workspace). `arceus-runner cleanup` shows the plan.
 cleanup:
+  # enabled: true                     # false: no cleanup passes at all
   mode: report                         # report: only log | act: remove. Start with report.
   idle_after: 15m                      # run once the workspace is free this long
   min_interval: 6h
@@ -252,9 +264,19 @@ cleanup:
   keep_media: 14d
   keep_notes: 90d
   llm: off                             # advise: Claude comments on what nobody owns; never removes
+  # llm_model: auto                    # with llm: advise, the model and how long it may take
+  # llm_timeout: 3m
+  # stopped_after: 30m                 # an exited container this long is a leftover, not a step
+  # retry_after: 1h                    # after a pass with errors (doubling each time), and on low disk
+  # max_duration: 10m                  # one pass at most
+  # stash: true                        # uncommitted leftovers on a finished task's branch go to `git stash`
+  # branches: true                     # local branches of finished tasks, when the code host has their commits
+  # processes: true                    # dev servers whose agent session is gone
   protect:                             # never touched (plus arceus-observability and arceus.keep=true)
     compose_projects: []               # e.g. the dev stack's compose project
     images: []                         # e.g. [postgres, "node:*"]: never removed by any rule
+    # containers: []                   # container names
+    # volumes: []                      # volume names
 
 # Web console (docs/console.md): status, reports, Grafana, settings behind one sign-in.
 console:
@@ -264,6 +286,9 @@ console:
   # listen: 172.18.0.1                      # the address nginx listens on; unset: every address. For a reverse
   #                                         # proxy in Docker on this machine: its network's gateway, nothing else
   tls: false                                # true if the load balancer talks HTTPS to backends
+  # trusted_proxies: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.1/32]   # whose X-Forwarded-For is believed
+  # session_idle: 24h                       # signed out after this long without a page opened
+  # session_max: 14d                        # and after this long in any case
 
 # The project's assistant (docs/assistant.md): a web chat behind the console at /assistant/ and a colleague in the
 # project's Slack. Its tokens (Slack, YouTrack, Anthropic) are in assistant.env beside this file, never here.
@@ -282,11 +307,38 @@ assistant:
   provider: claude                          # claude | codex: what writes her replies
   auth: subscription                        # subscription (the factory's own sign-in) | api_key (assistant.env)
   model: sonnet                             # with claude; codex_model with codex (gpt-6.1-terra)
+  # codex_model: gpt-6.1-terra
+  # secrets: ~/arceus/data/assistant.env     # her tokens' file, never the runner's secrets.env
+  # effort: low                             # low | medium | high | xhigh | max
+  # reply_timeout: 10m                      # a reply not finished by then is cut off
+  # key_owner: ""                           # with api_key: whose key it is, as the console shows it
+  # intro: ""                               # the empty chat's first line
+  # knowledge_file: ~/assistant/knowledge.md   # what is known about the project, appended to the prompt
+  # expert_name: the project's expert       # how she names the expert to others ("I've called …")
+  # voice_model: medium                     # speech to text for voice messages
+  # claude_bin: claude                      # the CLIs she runs
+  # codex_bin: codex
+  # ticket_engine:                          # her Night Shift desk (docs/assistant.md, «Tickets through Night Shift»)
+  #   bridge: fa-ticket-engine
+  #   timeout: 25m
   youtrack:
     project: SHOP                           # where her tickets are made, in the tracker above
+    # board: ""                             # the agile board her tickets go on
+    # queue_tag: ""                         # never her own: the runner takes only a tag a person put on
+    # state_field: State
+    # queued_state: To Do                   # the runner's queued state, for the card under a made ticket
+    # type_field: ""                        # the tracker's field for the kind of ticket; empty: none
+    # types: {bug: Bug, feature: Feature, research: Task}
   # slack:                                  # Socket Mode; SLACK_APP_TOKEN and SLACK_BOT_TOKEN in assistant.env
   #   read_channels: [C0123ABCD]            # project channels she reads and searches
   #   call_names: [Lena]
+  #   web_url: https://console.example.com/assistant   # a link to the web chat in what she posts
+  #   internal_channels: []               # ours, also when Slack will not say whether it is shared
+  #   listen_channels: []                 # read like project channels, never spoken in
+  #   partner_channels: []                # shared with another company on purpose: read and answered there
+  #   creator_channels: []                # with creator_domain: members with an e-mail of that domain may
+  #   creator_domain: ""                  #   have tickets made, as well as ticket_creators
+  #   history_days: 120                   # how far back channels are read
 
 paths:
   workspace: ~/arceus/workspace
@@ -297,3 +349,9 @@ paths:
   db: ~/arceus/data/runner.db
   events: ~/arceus/data/events.jsonl
   project_notes: ~/arceus/data/project-notes.md   # added to every task's AGENTS.md; remove for none
+
+# The runner's Prometheus endpoint (observability/ scrapes it).
+# metrics:
+#   enabled: true
+#   address: 127.0.0.1             # scraped on the same machine; never open it outside
+#   port: 9464

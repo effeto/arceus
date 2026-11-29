@@ -24,7 +24,7 @@ sudo ./setup.sh --check              # only checks, changes nothing
 sudo ./setup.sh                      # does whatever is not done yet
 ```
 
-The script runs in phases: `packages legacy docker chrome agent_tools mcp_config dirs bulava bulava_install agent_reports agent_notes runner systemd observability console`. Each phase checks the machine first, acts only if the check fails, and checks again afterwards. A second run therefore changes nothing, and `--check` after an interrupted run shows which phases are unfinished (`todo`). One phase can be run alone: `--phase docker`.
+The script runs in phases: `packages legacy docker chrome agent_tools mcp_config dirs bulava bulava_install agent_reports agent_notes runner systemd assistant observability console` (`./setup.sh --list` prints them). Each phase checks the machine first, acts only if the check fails, and checks again afterwards. A second run therefore changes nothing, and `--check` after an interrupted run shows which phases are unfinished (`todo`). One phase can be run alone: `--phase docker`.
 
 Setup never overwrites `data/config.yaml`, `secrets.env`, `bulava.env` or `project-notes.md`: the examples are copied there once, only while the files do not exist. It never touches `runner.db` or the workspace either. If an older layout left `~/runner` and an empty `~/workspace`, the `legacy` phase moves them into `~/arceus` without overwriting anything.
 
@@ -55,7 +55,7 @@ claude                             # inside: /login with the subscription accoun
 codex login --device-auth          # ~/.codex/auth.json
 ```
 
-Do not use `claude setup-token` or the `CLAUDE_CODE_OAUTH_TOKEN` variable for this. Such a token can call the model but cannot read the subscription's usage: the usage endpoint answers `403` (it needs the `user:profile` scope). Without usage readings Bulava still stops when Claude reports that a limit is reached, but it does not know when the limit resets, so it retries every 30–60 minutes instead of at the reset time. If the variable is set it also overrides `/login`, so it must be in neither `~/.bashrc` nor `~/arceus/data/bulava.env`. That file stays an empty example.
+Do not use `claude setup-token` or the `CLAUDE_CODE_OAUTH_TOKEN` variable for the runner's engine. Such a token can call the model but cannot read the subscription's usage: the usage endpoint answers `403` (it needs the `user:profile` scope). Without usage readings Bulava still stops when Claude reports that a limit is reached, but it does not know when the limit resets, so it retries every 30–60 minutes instead of at the reset time. If the variable is set it also overrides `/login`, so it must be in neither `~/.bashrc` nor `~/arceus/data/bulava.env`. That file stays an empty example.
 
 ## Checks before taking work
 

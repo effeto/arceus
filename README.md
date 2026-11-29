@@ -8,8 +8,8 @@ The issue tracker and the code host are interfaces, and so is advisory triage's 
 
 ```
 issue tracker ──tag "agent"──▶ runner ──dispatch / worker-send──▶ Bulava ──▶ Claude Code (writes, commits)
- (YouTrack)                     │  ▲                                  ├──▶ Claude code + security checks (advise)
-   ▲                            │  │                                  └──▶ Codex (reviews)
+ (YouTrack)                     │  ▲                                  └──▶ Codex (reviews)
+   ▲                            │  │
    │ comments, state            │  └── task show: state, verdict, reviewed commits
    └────────────────────────────┤
                                 └──push reviewed commit, open MR──▶ code host ──▶ CI, people merge
@@ -28,7 +28,7 @@ Tickets do not say which repository to change. The session starts in a workspace
 
 ## Status
 
-Working and checked on an Ubuntu 26.04 (x86_64) VM against a real YouTrack project and GitLab group:
+Working on Ubuntu 24.04 and 26.04 (x86_64), the two releases `setup.sh` accepts, and checked against a real YouTrack project and GitLab group:
 
 - setup, sign-in with the usual `/login` of Claude and Codex, `arceus-runner check` and `doctor`;
 - ticket → branches → Bulava → Codex verdict → push of the reviewed commit → MR → Code Review, with questions and answers, failures explained on the ticket, research tickets answered on the ticket, and recovery after a crash or a reboot;
@@ -48,7 +48,8 @@ Not there yet: the agent pushing its own branch (Bulava's server profile refuses
 
 | Path | What |
 |---|---|
-| [`runner/`](runner) | the runner: `arceus-runner check | doctor | probe-bulava | cleanup | rebind | qa | arch | secops | run`, tests in `runner/tests` |
+| [`runner/`](runner) | the runner: `arceus-runner check | doctor | probe-bulava | cleanup | rebind | qa | arch | secops | console | assistant | slack-test | run`, tests in `runner/tests` |
+| [`assistant/`](assistant) | the project's assistant in Slack and the web chat ([docs/assistant.md](docs/assistant.md)), tests in `assistant/tests` |
 | [`setup/`](setup) | `setup.sh`, `setup.conf.example` and checks; **[setup/README.md](setup/README.md) is the operator's guide** |
 | [`docs/`](docs) | how the parts work: the [task lifecycle](docs/task-lifecycle.md), [reviews](docs/reviews.md), [testing the platform](docs/qa.md), [architecture reviews](docs/architect.md), [advisory triage](docs/secops.md), [cleanup](docs/cleanup.md), the [security screen](docs/security.md), [what the agent is told](docs/agent-instructions.md), [trackers, code hosts and advisory registers](docs/integrations.md) |
 | [`config/`](config) | example `config.yaml`, `secrets.env`, `bulava.env`, project notes and the background agents' instructions; `agent-notes.md`, the agent's server rules |
@@ -59,11 +60,12 @@ Not there yet: the agent pushing its own branch (Bulava's server profile refuses
 Running the tests locally:
 
 ```bash
-cd runner && uv venv && uv pip install -e '.[test,console]' && .venv/bin/pytest -q -n auto   # in parallel: about 35 s on Linux, 75 s on a Mac
-ARCEUS_REAL_ENGINE=/opt/bulava/engine .venv/bin/pytest -q   # on a machine with Bulava installed
+cd runner && uv venv && uv pip install -e '.[test,console]' && .venv/bin/pytest -q -n auto
+cd assistant && uv venv && uv pip install -e ../runner -e '.[test]' && .venv/bin/python -m pytest -q -n auto
+ARCEUS_REAL_ENGINE=/opt/bulava/engine .venv/bin/pytest -q   # in runner/, on a machine with Bulava installed
 ```
 
-`./verify.sh` from the root runs the runner's tests and the setup script's tests; no model is called. `./verify.sh --offline` leaves out the one step that fetches the engine's upstream from GitHub; GitHub Actions runs it on every pull request and every push to `main`, on Python 3.12 and 3.13 ([.github/workflows/tests.yml](.github/workflows/tests.yml)). Tests that need the installed engine, Docker or a real model skip there and say why. The sandbox's scenarios are run by hand (`sandbox/sandbox.sh test`, `sandbox/sandbox.sh live`).
+`./verify.sh` from the root runs the runner's tests, the assistant's tests and the setup script's tests; no model is called. `./verify.sh --offline` leaves out the steps that need the network: building the console image (its base image and PyPI), the console proxy test, and installing the pinned engine commit from GitHub; GitHub Actions runs it on every pull request and every push to `main`, on Python 3.12 and 3.13 ([.github/workflows/tests.yml](.github/workflows/tests.yml)). Tests that need the installed engine, Docker or a real model skip there and say why. The sandbox's scenarios are run by hand (`sandbox/sandbox.sh test`, `sandbox/sandbox.sh live`).
 
 ## Licence
 

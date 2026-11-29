@@ -35,11 +35,12 @@ browser ─https─▶ console nginx ─ /assistant/ ─▶ auth_request /_conso
   read by the server and its tools process, denied to Claude. Every ticket ends with who asked for it and the draft's
   mark (`fa-<conversation>-<draft>`): a retry after a lost answer or a restart looks for that mark first and returns
   the ticket already made. The ticket goes on the project's board (`board`), in Backlog.
-- **Into work is the manager's:** the runner takes a ticket only when it is in To Do and its `agent` tag was put on by
-  someone in its `allowed_users` (by the ticket's history), never by its own bot (`Agent01`, so `queue_tag` stays `""`).
+- **Into work is the manager's:** the runner takes a ticket only when it is in its queued state
+  (`tracker.states.queued`, To Do by default) and its `agent` tag was put on by someone in its `allowed_users` (by the
+  ticket's history), never by its own bot (the tracker's `bot_user`, so `queue_tag` stays `""`).
   The assistant does not queue tickets. The card under a made ticket reminds the manager of both steps and checks
   them against the ticket itself, reading the runner's own config (`factory.config`): which step is done, whose tag
-  the factory accepts, and, once the runner moves the ticket on from To Do, that the factory took it.
+  the factory accepts, and, once the runner moves the ticket on from the queued state, that the factory took it.
 - **Requirements first:** the agent that does the ticket cannot ask anyone and cannot fetch files, texts or decisions
   that are not in it. The prompt has the assistant find out what changes, where, an example, the materials (or the
   decision to do without them), what counts as done and who decided, before it proposes a ticket; `propose_ticket`
@@ -60,7 +61,9 @@ browser ─https─▶ console nginx ─ /assistant/ ─▶ auth_request /_conso
   `ENGINE_USER=… PROJECT=… ASSISTANT_NAME=… ASSISTANT_USER=… MIRROR=… deploy/ticket-engine/setup.sh` (the engine user,
   its `engine.conf` and its unit `bulava-engine-<ENGINE_USER>` are made from the templates there), then sign the engine
   user in once: Claude — `claude setup-token` on a machine with a browser, the token into `~<ENGINE_USER>/engine.env`
-  as `CLAUDE_CODE_OAUTH_TOKEN=…`; Codex — `sudo -u <ENGINE_USER> -H codex login --device-auth`; then
+  as `CLAUDE_CODE_OAUTH_TOKEN=…` (such a token reads no usage, so this engine retries a used-up limit every 30–60
+  minutes rather than at its reset; the runner's engine signs in with `/login` for that reason, setup/README.md);
+  Codex — `sudo -u <ENGINE_USER> -H codex login --device-auth`; then
   `sudo systemctl restart bulava-engine-<ENGINE_USER>`. `fa-ticket-engine status` shows what is missing. A second assistant gets a desk of its own on the same engine user: `DESK=<name>` as well makes
   `/usr/local/bin/fa-ticket-engine-<name>` with `/etc/fa-ticket-engine-<name>.conf`, a workspace of its own and a
   sudoers rule for that bridge alone. `deploy/ticket-engine/probe-links.sh [<bridge>]` proves the bridge never follows
@@ -73,7 +76,9 @@ browser ─https─▶ console nginx ─ /assistant/ ─▶ auth_request /_conso
   of the workspace (not guests, not people from other companies; `allowed_users` is for the web chat), never in channels shared with
   another company, nor in a channel she cannot vouch for. Before anything of hers goes into a channel she asks Slack afresh who is in
   it (`conversations.info`, which needs `channels:read`/`groups:read`); not known means held, not posted. Anyone of
-  the workspace may talk to her; tickets are proposed and made only for `ticket_creators`, judged by the messages the
+  the workspace may talk to her; tickets are proposed and made only for `ticket_creators` and, with `slack.creator_channels` and
+  `slack.creator_domain` set, for members of those channels with an e-mail of that domain (as Slack last listed
+  them), judged by the messages the
   turn answers (the server hands their ids to her tools), and `call_expert` sends the `expert` a Slack message. Everyone else gets a note only they see. Every message is written down before Slack is told it
   arrived, so a resend or a restart never loses or repeats it; messages sent while she is answering are answered
   together. 👀 goes on the message at once and comes off with her answer. Ticket drafts come as cards with
@@ -138,7 +143,7 @@ runner's own code, like every other section: an unknown key is refused, and so i
 | `model` (Claude), `codex_model` (Codex), `effort`, `reply_timeout`, `voice_model`, `claude_bin`, `codex_bin` | how she runs |
 | `youtrack` | where her tickets are made: `project`, `board`, `queue_tag`, states, types (the tracker's own address) |
 | `ticket_engine` | `bridge` and `timeout` of her Night Shift desk (see «Tickets through Night Shift») |
-| `slack` | channels she reads, listens to, answers in with a partner; `call_names`; who may have tickets from Slack |
+| `slack` | channels she reads, listens to, answers in with a partner; `call_names`; who may have tickets from Slack: `creator_channels` with `creator_domain`, the two together |
 
 **Tokens** are `assistant.env` (600, the run user's), one per line, read afresh at every use:
 
