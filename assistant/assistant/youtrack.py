@@ -256,12 +256,12 @@ class Client:
         """What the factory looks at: internal id, state, assignee and tags."""
         if not key.upper().startswith(f"{self.cfg.project.upper()}-"):
             raise YouTrackError(f"Ticket {key} is not from project {self.cfg.project}.")
-        i = self._call("GET", f"/issues/{key}", params={
+        i = self._call("GET", f"/issues/{quote(key, safe='')}", params={
             "fields": "id,idReadable,tags(id,name),customFields(name,value(name,login))"}).json()
         fields = {f.get("name"): f.get("value") for f in i.get("customFields") or []}
         state = (fields.get(self.cfg.state_field) or {}).get("name") or ""
-        who = fields.get(self.cfg.assignee_field) if self.cfg.assignee_field else None
-        assignee = (who or {}).get("login") or ""
+        # None: the tracker's assignee is not read here (tracker.assignee_field is null), not that nobody has it.
+        assignee = ((fields.get(self.cfg.assignee_field) or {}).get("login") or "") if self.cfg.assignee_field else None
         return {"id": i["id"], "key": i["idReadable"], "state": state, "assignee": assignee,
                 "tags": {t["name"]: t["id"] for t in i.get("tags") or []}}
 
@@ -277,7 +277,7 @@ class Client:
                       "fields": "afterCursor,hasAfter,activities(id,timestamp,author(login),added(name),removed(name))"}
             if cursor:
                 params["cursor"] = cursor
-            page = self._call("GET", f"/issues/{quote(issue_id)}/activitiesPage", params=params).json()
+            page = self._call("GET", f"/issues/{quote(issue_id, safe='')}/activitiesPage", params=params).json()
             yield from page.get("activities") or []
             if not page.get("hasAfter") or not page.get("afterCursor"):
                 return
@@ -287,7 +287,7 @@ class Client:
         """Comments by one author (the factory's bot) written at or after a moment, oldest first."""
         out, skip = [], 0
         while True:
-            page = self._call("GET", f"/issues/{issue_id}/comments", params={
+            page = self._call("GET", f"/issues/{quote(issue_id, safe='')}/comments", params={
                 "fields": "text,created,author(login)", "$top": 100, "$skip": skip}).json()
             out += [c.get("text") or "" for c in page
                     if (c.get("author") or {}).get("login") == author and int(c.get("created") or 0) >= since_ms]

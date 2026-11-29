@@ -664,3 +664,47 @@ def test_who_has_a_ticket_is_read_from_the_trackers_own_assignee_field(tmp_path)
     owner = replace(yt_config(tmp_path), assignee_field="Owner")
     assert summarize(issue, owner)["assignee"] == "dana"
     assert summarize(issue, replace(owner, assignee_field=None))["assignee"] is None
+
+
+def test_a_tickets_id_goes_into_the_path_as_one_part_however_it_is_written(tmp_path):
+    import httpx
+    from assistant.youtrack import Client
+    seen = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.raw_path.decode())
+        if request.url.path.endswith("/activitiesPage"):
+            return httpx.Response(200, json={"activities": [], "hasAfter": False})
+        if request.url.path.endswith("/comments"):
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json={"id": "2-1", "idReadable": "NWND-1/x", "customFields": [], "tags": []})
+    c = Client(yt_config(tmp_path), httpx.MockTransport(answer))
+    try:
+        assert c.tag_setter("2-1/part", "agent") is None
+        assert c.notes_from("2-1/part", "bot", 0) == []
+        c.ticket("NWND-1/x")
+    finally:
+        c.close()
+    assert [p.split("?")[0] for p in seen] == ["/api/issues/2-1%2Fpart/activitiesPage", "/api/issues/2-1%2Fpart/comments",
+                                               "/api/issues/NWND-1%2Fx"]
+
+
+def test_with_the_trackers_assignee_left_alone_the_card_does_not_say_nobody_has_it(tmp_path):
+    import httpx
+    from dataclasses import replace
+    from assistant.youtrack import Client
+    issue = {"id": "2-1", "idReadable": "NWND-1", "tags": [],
+             "customFields": [{"name": "Assignee", "value": {"login": "dana"}}]}
+    for field, said in (("Assignee", "dana"), (None, None)):
+        c = Client(replace(yt_config(tmp_path), assignee_field=field),
+                   httpx.MockTransport(lambda r: httpx.Response(200, json=issue)))
+        try:
+            assert c.ticket("NWND-1")["assignee"] == said
+        finally:
+            c.close()
+    empty = {**issue, "customFields": [{"name": "Assignee", "value": None}]}
+    c = Client(yt_config(tmp_path), httpx.MockTransport(lambda r: httpx.Response(200, json=empty)))
+    try:
+        assert c.ticket("NWND-1")["assignee"] == ""  # the field is read, and nobody has it
+    finally:
+        c.close()

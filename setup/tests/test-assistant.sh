@@ -125,10 +125,20 @@ pip_ran=0
 rsync() { :; }
 python3() { :; }
 mkdir -p "$T/opt"; ASSISTANT_OPT="$T/opt"; mkdir -p "$ASSISTANT_OPT/venv/bin"
-printf '#!/bin/sh\n' > "$ASSISTANT_OPT/venv/bin/pip"; chmod +x "$ASSISTANT_OPT/venv/bin/pip"
+printf '#!/bin/sh\necho "$@" >> "%s/pip"\n' "$T" > "$ASSISTANT_OPT/venv/bin/pip"; chmod +x "$ASSISTANT_OPT/venv/bin/pip"
+printf '#!/bin/sh\necho "$@" >> "%s/imported"\nexit "$(cat "%s/import-rc" 2>/dev/null || echo 0)"\n' "$T" "$T" \
+  > "$ASSISTANT_OPT/venv/bin/python"; chmod +x "$ASSISTANT_OPT/venv/bin/python"
 assistant_source_hash() { echo new; }
 assistant_installed() { [ "$(cat "$ASSISTANT_OPT/.source-sha256" 2>/dev/null)" = new ]; }
+echo 1 > "$T/import-rc"
+( apply_assistant ) >/dev/null 2>&1
+check "a new version that does not import is not marked installed and nothing is restarted" \
+  "! assistant_installed && ! grep -q 'restart arceus-assistant' '$T/systemctl' 2>/dev/null"
+rm -f "$T/import-rc" "$T/pip" "$T/imported"
 ( apply_assistant ) >/dev/null
+check "it installs the runner's package from this checkout, not the runner's installed copy" \
+  "grep -q '$T/opt/runner ' '$T/pip' && ! grep -q 'arceus-runner/src' '$T/pip'"
+check "and checks it imports before the restart" "grep -q 'import assistant.server' '$T/imported'"
 check "a new version is installed and the running assistant restarted with it" \
   "assistant_installed && grep -q 'restart arceus-assistant@$ME' '$T/systemctl'"
 

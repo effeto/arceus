@@ -43,7 +43,7 @@ def last_tag_setter(activities: Iterable[dict], tag: str) -> TagEvent | None:
         if tag in removed:
             last = None
         if tag in added:
-            last = TagEvent(activity_id=a.get("id") or "", author=(a.get("author") or {}).get("login") or "",
+            last = TagEvent(activity_id=a["id"], author=(a.get("author") or {}).get("login") or "",
                             timestamp=int(a.get("timestamp") or 0))
     return last
 

@@ -926,10 +926,16 @@ apply_assistant() {
     rsync -a --delete --exclude '__pycache__' --exclude '*.egg-info' --exclude '.venv' --exclude 'tests' \
       "$REPO_DIR/assistant/pyproject.toml" "$REPO_DIR/assistant/assistant" "$REPO_DIR/assistant/deploy" \
       "$ASSISTANT_OPT/src/"
+    # The runner's package the assistant reads config.yaml and the tracker with, from this same checkout (as its
+    # source hash counts it): the runner phase may not have run yet, and its copy may be of an older version.
+    rsync -a --delete --exclude '__pycache__' --exclude '*.egg-info' --exclude 'build' \
+      "$REPO_DIR/runner/pyproject.toml" "$REPO_DIR/runner/src" "$ASSISTANT_OPT/runner/"
     [ -x "$ASSISTANT_OPT/venv/bin/python" ] || python3 -m venv "$ASSISTANT_OPT/venv"
     rm -rf "$ASSISTANT_OPT/src/build" "$ASSISTANT_OPT/src/"*.egg-info
     "$ASSISTANT_OPT/venv/bin/pip" install --quiet --disable-pip-version-check --upgrade \
-      "$RUNNER_OPT/src" "$ASSISTANT_OPT/src[voice]"
+      "$ASSISTANT_OPT/runner" "$ASSISTANT_OPT/src[voice]"
+    "$ASSISTANT_OPT/venv/bin/python" -c 'import assistant.server' \
+      || die "the installed assistant does not start (import assistant.server failed); the running one is left as it is"
     assistant_source_hash > "$ASSISTANT_OPT/.source-sha256"
     chown -R root:root "$ASSISTANT_OPT"; chmod -R go-w "$ASSISTANT_OPT"
     code_changed=1

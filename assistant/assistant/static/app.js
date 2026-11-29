@@ -157,7 +157,7 @@
         st.tag_ok ? `${st.tag_by} put the ${st.tag} tag on it.`
           : st.tag_by ? `${st.tag_by} put the ${st.tag} tag on it, but development takes tickets only from: ${st.factory_users.join(", ")}. Ask one of them.`
           : `Put the ${st.tag} tag on the ticket.`));
-      now.textContent = `Now in YouTrack: ${state}${st.assignee ? `, assignee ${st.assignee}` : ", no assignee"}.`;
+      now.textContent = `Now in YouTrack: ${state}${st.assignee ? `, assignee ${st.assignee}` : st.assignee === "" ? ", no assignee" : ""}.`;
       live.className = "draft-launch-live";
       if (st.taken) { live.textContent = "Development has taken the ticket."; live.classList.add("ok"); }
       else if (st.rejected) { live.textContent = "Development didn't take the ticket. The reason is in a comment in YouTrack."; live.classList.add("bad"); }
