@@ -1085,7 +1085,8 @@ class App:
         if not self.store.claim_draft(d.id):
             return 409, {"error": "This ticket is already being created or the draft was dismissed."}
         # `d` is the draft as it was when the button was pressed, and that is what the ticket gets: an edit saved in
-        # between (a Slack press waits on Slack before it gets here) is text the person who pressed never saw.
+        # between (a Slack press waits on Slack before it gets here) is text the person who pressed never saw. That
+        # edit stays the draft's own text; the ticket holds what was sent.
         footer = (f"\n\n---\nCreated by the factory assistant from a conversation with {who}"
                   f"{' (' + self.s.project + ')' if self.s.project else ''}. Draft label: {draft_mark(d)}.")
         try:
@@ -1103,8 +1104,7 @@ class App:
         except Exception as e:  # noqa: BLE001 - the draft must come back, never stay "creating"
             self.store.draft_failed(d.id, f"The ticket was not created: internal error ({type(e).__name__}).")
             return 500, self.store.draft(d.id).public()
-        self.store.draft_created(d.id, made["key"], made["url"], made.get("tagged"), who, made.get("board"),
-                                 sent=(d.kind, d.summary, d.description))
+        self.store.draft_created(d.id, made["key"], made["url"], made.get("tagged"), who, made.get("board"))
         return 201, self.store.draft(d.id).public()
 
     def _edit_footer(self, d: Draft, who: str) -> str:

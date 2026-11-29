@@ -380,8 +380,8 @@ def test_a_press_in_slack_creates_the_draft_as_it_was_when_pressed_once(tmp_path
                  "actions": [{"action_id": "fa_create", "value": str(d.id)}]}
         await asyncio.gather(bridge._interact(press), bridge._interact(press))
         assert edits == [True] and made == [("Original", "first text")]  # the text the person pressed on, once
-        got = app.store.draft(d.id)
-        assert got.state == "created" and (got.summary, got.description) == ("Original", "first text")
+        got = app.store.draft(d.id)  # the edit saved meanwhile is kept, not overwritten by what was sent
+        assert got.state == "created" and (got.summary, got.description) == ("Edited", "saved in the web chat")
         await bridge.stop()
     asyncio.run(go())
 
