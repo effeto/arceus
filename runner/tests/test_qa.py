@@ -1668,13 +1668,25 @@ def test_each_filter_shows_exactly_its_items_and_lights_its_own_label():
     findings = [{"title": f"A {kind} problem", "severity": "minor", "type": kind, "steps": [], "evidence": [],
                  "code": []} for kind in qa_report.TYPES]
     __, body = qa_report.run_body(_qa_run_view(findings=findings), "acme", ZoneInfo("UTC"))
+    # The filters this report must offer: every kind of check it has, findings, and every type of finding, each with
+    # "all"; each one a radio of its row and the one label that presses it.
+    shows = ["qa-show-all", "qa-show-finding", "qa-show-ok", "qa-show-problem", "qa-show-blocked", "qa-show-skipped"]
+    types = ["qa-type-all", *(f"qa-type-{k}" for k in qa_report.TYPES)]
     page = _Page(body)
-    assert {f"qa-type-{k}" for k in qa_report.TYPES} <= set(page.inputs)  # every type has a filter here
+    assert sorted(page.inputs) == sorted(shows + types)
     rest = _with_filters(body, qa_show="none", qa_type="none")  # no filter checked: what a label looks like unlit
-    for radio in page.inputs:  # every filter on the page has its one label to press
-        assert len(rest.all(f'label[for="{radio}"]')) == 1, radio
-    unlit = {lb.etree_element.get("for"): rest.value(lb, "color", inherited=True) for lb in rest.all(".qa-filter label")}
-    for kind in [r.removeprefix("qa-show-") for r in page.inputs if r.startswith("qa-show-")]:
+
+    def label(p: Styled, radio: str):
+        [one] = p.all(f'label[for="{radio}"]')
+        return one
+    unlit = {radio: rest.value(label(rest, radio), "color", inherited=True) for radio in shows + types}
+
+    def lit_only(p: Styled, chosen: str, row: list[str]) -> None:
+        for radio in row:
+            lit = p.value(label(p, radio), "color", inherited=True) != unlit[radio]
+            assert lit == (radio == chosen), (chosen, radio)
+    for radio in shows:
+        kind = radio.removeprefix("qa-show-")
         p = _with_filters(body, qa_show=kind)
         checks, found = p.all(".qa-checks .qa-item"), p.all(".qa-finding")
         assert checks and found
@@ -1684,18 +1696,13 @@ def test_each_filter_shows_exactly_its_items_and_lights_its_own_label():
             assert p.shown(item) == (kind in ("all", "finding")), (kind, item.classes)
         for group in p.all(".qa-checks .qa-group"):
             assert p.shown(group) == (kind == "all" or bool(list(group.query_all(f".qa-item.{kind}")))), kind
-        for label in p.all(".qa-filter:not(.qa-types) label"):
-            own = label.etree_element.get("for") == f"qa-show-{kind}"
-            lit = p.value(label, "color", inherited=True) != unlit[label.etree_element.get("for")]
-            assert lit == own, (kind, label.etree_element.get("for"))
-    for kind in ("all", *qa_report.TYPES):
+        lit_only(p, radio, shows)
+    for radio in types:
+        kind = radio.removeprefix("qa-type-")
         p = _with_filters(body, qa_type=kind)
         for item in p.all(".qa-finding"):
             assert p.shown(item) == (kind == "all" or f"qa-type-{kind}" in item.classes), (kind, item.classes)
-        for label in p.all(".qa-types label"):
-            own = label.etree_element.get("for") == f"qa-type-{kind}"
-            lit = p.value(label, "color", inherited=True) != unlit[label.etree_element.get("for")]
-            assert lit == own, (kind, label.etree_element.get("for"))
+        lit_only(p, radio, types)
 
 
 def test_notes_are_listed_with_what_was_left_out():
