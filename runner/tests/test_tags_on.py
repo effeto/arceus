@@ -133,6 +133,23 @@ def test_a_step_tag_on_a_ticket_youtrack_answers_404_for_waits_and_goes_on_once_
     assert w.store.action("ACME-1:tags_on:x:add:t")[0] == "done" and READY in w.yt.issue_tags["2-1"]
 
 
+def test_a_step_tag_youtrack_answers_404_for_on_the_first_try_waits_and_the_next_tag_goes_on(w):
+    take(w)
+    d = w.runner.delivery
+    task = w.store.task("ACME-1")
+    keys = []
+    for i, tag in enumerate((READY, "in development")):
+        keys.append(f"ACME-1:tags_on:y:add:{i}")
+        w.store.action_intent(keys[-1], "ACME-1", "step_tag", json.dumps({"tag": tag, "add": True, "step": "merged"}))
+    w.yt.fail_once[("POST", "/api/issues/2-1/tags")] = 404
+    d.apply_tags_on(task, keys)
+    assert w.store.action(keys[0])[0] == "intent" and w.store.action(keys[1])[0] == "done"
+    assert "in development" in w.yt.issue_tags["2-1"] and len(w.events_named("action_waits")) == 1
+    assert not w.events_named("notify_pending")
+    d.retry_pending()
+    assert w.store.action(keys[0])[0] == "done" and READY in w.yt.issue_tags["2-1"]
+
+
 def test_merged_next_to_closed_ends_the_task_without_the_tags(w):
     two_mrs(w)
     close(w, 0)

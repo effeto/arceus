@@ -2596,8 +2596,10 @@ def test_a_merge_request_the_host_answers_404_for_is_refused_and_the_next_one_me
     w.runner.delivery.retry_pending()
     assert w.store.action("ACME-1:merge:gone")[0] == "done" and w.store.action("ACME-1:merge:second")[0] == "done"
     assert [iid for iid, _ in w.gl.merge_requests][-1] == second  # the next MR went on in the same pass
-    assert any(e["action"].endswith(":999:" + sha[:10]) for e in w.events_named("notify_pending"))
-    w.runner.delivery.retry_pending()  # the refusal's comment, journaled with it, goes out with the tracker's updates
+    [waits] = w.events_named("action_waits")  # its comment is the tracker's own write: it waits for the ticket
+    assert waits["action"].endswith(":999:" + sha[:10]) and not w.events_named("notify_pending")
+    assert w.store.action(waits["action"])[0] == "intent"
+    w.runner.delivery.retry_pending()  # the ticket is seen again: the comment goes out
     assert len([t for t in w.bot_comments() if "https://gl/mr/999 not set to merge (the merge request cannot be "
                                                 "read" in t]) == 1
 
@@ -2689,7 +2691,7 @@ def test_an_unreadable_journal_entry_is_refused_and_other_steps_entries_are_left
     w.store.action_intent("ACME-1:comment:broken", "ACME-1", "comment", "{not json")
     w.store.action_intent("ACME-1:tag:empty", "ACME-1", "tag", "")
     w.store.action_intent("ACME-1:state:none", "ACME-1", "state", None)
-    w.store.action_intent("ACME-1:reply:s1", "ACME-1", "reply", "{not json")  # a reply is never dropped
+    w.store.action_intent("ACME-1:reply:s1", "ACME-1", "reply", "{not json")  # refused, never marked delivered
     w.store.action_intent("ACME-1:attach:x", "ACME-1", "attach", "plan.pdf")  # followed by the step that wrote it
     w.runner.delivery.retry_pending()
     assert w.store.action("ACME-1:comment:list") == ("done", None)
@@ -2698,7 +2700,9 @@ def test_an_unreadable_journal_entry_is_refused_and_other_steps_entries_are_left
     assert w.store.action("ACME-1:state:none") == ("done", "refused")
     assert w.store.action("ACME-1:reply:s1") == ("intent", "{not json")
     assert w.store.action("ACME-1:attach:x") == ("intent", "plan.pdf")
-    assert len(w.events_named("action_refused")) == 4 and len(w.events_named("action_waits")) == 1
+    assert len(w.events_named("action_refused")) == 5
+    w.runner.delivery.retry_pending()
+    assert len(w.events_named("action_refused")) == 5  # the kept reply is not refused again on every tick
 
 
 def test_a_disk_error_while_following_a_task_is_said_and_the_tick_goes_on(w, monkeypatch):
@@ -2721,7 +2725,18 @@ def test_a_disk_error_redoing_one_journal_entry_leaves_it_waiting_and_the_rest_g
     monkeypatch.setattr(d, "_reconcile", lambda task: started.append(task.task_id))
     d.reconcile()
     assert w.store.action("ACME-1:comment:disk")[0] == "intent" and w.store.action("ACME-1:tag:ok")[0] == "done"
-    assert "No space" in w.events_named("action_waits")[-1]["reason"] and started == ["ACME-1"]
+    [failed] = w.events_named("reconcile_failed")
+    assert failed["action"] == "ACME-1:comment:disk" and "No space" in failed["reason"] and started == ["ACME-1"]
+
+
+def test_a_journal_that_cannot_be_read_is_said_and_the_tasks_are_followed_all_the_same(w, monkeypatch):
+    take(w)
+    d = w.runner.delivery
+    monkeypatch.setattr(w.store, "pending_actions", lambda: (_ for _ in ()).throw(OSError(5, "I/O error")))
+    started = []
+    monkeypatch.setattr(d, "_reconcile", lambda task: started.append(task.task_id))
+    d.reconcile()
+    assert "I/O error" in w.events_named("reconcile_failed")[-1]["reason"] and started == ["ACME-1"]
 
 
 def test_the_example_notes_and_instructions_give_the_agent_no_words_about_a_team():

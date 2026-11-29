@@ -227,6 +227,8 @@ class Delivery:
             except ServiceError as e:
                 self.events.emit("notify_pending", task_id=task.task_id, action=key, reason=str(e))
                 break
+        self._redo([a for a in self.store.pending_actions() if a[1] == task.task_id and a[2] == "comment"
+                    and ":comment:merge:" in a[0]], set())  # their comments, as the tracker's own writes
 
     def _arm_merge(self, task: Task, key: str, data: dict) -> None:
         """Set one journaled MR to merge when green, after checking it is still the reviewed change into the
@@ -259,18 +261,13 @@ class Delivery:
         kind = f"merge:{key_part(data['repo_id'])}:{key_part(data['iid'])}:{data['sha'][:10]}"
         text = (f"Asked by {data['by']} with `{data['tag']}`: {data['url']} {said}. What the default branch deploys "
                 f"by itself (dev) follows its merge.")
-        with self.store.transaction():
+        with self.store.transaction():  # the comment is the tracker's own pending write, posted after the merges
             self.store.action_done(key, json.dumps({"result": result, "by": data["by"]}))
             self.store.action_intent(f"{task.task_id}:comment:{kind}", task.task_id, "comment",
                                      json.dumps({"kind": kind, "text": text}))
         self.events.emit("merge_when_green" if result in ("set", "merged") else "merge_when_green_refused",
                          task_id=task.task_id, repo=data["repo"], mr_iid=data["iid"], sha=data["sha"],
                          detail=None if result == "set" else result)
-        try:
-            self.comment_once(task, kind, text)
-        except ServiceError as e:  # the tracker's trouble: the comment is journaled and goes with its other updates
-            self.events.emit("notify_pending", task_id=task.task_id, action=f"{task.task_id}:comment:{kind}",
-                             reason=str(e))
 
     def comment_once(self, task: Task, kind: str, text: str) -> tuple[str, int] | None:
         """Post a comment unless it is already there. Returns (id, created ms) of the comment."""
@@ -324,6 +321,8 @@ class Delivery:
                 continue
             try:
                 self._step_tag(task, key, json.loads(act[1]))
+            except NotFound as e:  # this ticket cannot be seen now: this tag waits, the next one is tried
+                self._action_waits_for(task.task_id, key, str(e))
             except ServiceError as e:
                 self.events.emit("notify_pending", task_id=task.task_id, action=key, reason=str(e))
                 return
@@ -352,7 +351,14 @@ class Delivery:
         alone, since a 404 does not tell a deleted ticket from one the bot may no longer see. The journal's other
         kinds belong to the steps that wrote them and are left to those."""
         unwell: set[str] = set()
-        for key, task_id, kind, payload in self.store.pending_actions():
+        done: set[str] = set()
+        while batch := [a for a in self.store.pending_actions() if a[0] not in done]:  # and what those journaled
+            done |= {a[0] for a in batch}
+            self._redo(batch, unwell)
+
+    def _redo(self, entries: list[tuple[str, str, str, str | None]], unwell: set[str]) -> None:
+        """Redo journal entries in order; `unwell` names the clients that failed, whose entries then wait."""
+        for key, task_id, kind, payload in entries:
             side = ACTION_CLIENTS.get(kind, "tracker")
             task = self.store.task(task_id)
             if kind not in RETRIED or not task or side in unwell:
@@ -396,19 +402,22 @@ class Delivery:
                     self._arm_merge(task, key, data)
             except (LookupError, BadRequest) as e:  # a tag the tracker does not have, a request it rejects
                 self._unredoable(task_id, key, kind, str(e))
-            except (NotFound, OSError) as e:  # this one object cannot be read, or a file of its own: it alone waits
+            except NotFound as e:  # this one object cannot be read: it alone waits
                 self._action_waits_for(task_id, key, str(e))
+            except OSError as e:  # a full disk, a file it may not read: it alone waits, said as a failed step
+                self.events.emit("reconcile_failed", task_id=task_id, action=key, reason=str(e))
             except ServiceError as e:
                 self.events.emit("notify_pending", task_id=task_id, action=key, reason=str(e))
                 unwell.add(side)  # still unwell; the next tick tries again
 
     def _unredoable(self, task_id: str, key: str, kind: str, reason: str) -> None:
-        """A journal entry that can never be done as written. A thread reply is never dropped (review.retry_reply
-        says why): it waits, its text kept. Anything else ends, said with action_refused."""
-        if kind == "reply":
-            self._action_waits_for(task_id, key, reason)
-        else:
+        """A journal entry that can never be done as written ends, said with action_refused. A thread reply's entry
+        is kept as it is, never marked delivered (review._reply_once reads `done` as posted): refused once."""
+        if kind != "reply":
             self._action_refused(task_id, key, kind, reason)
+        elif self._action_waits.get(key) != reason:
+            self._action_waits[key] = reason
+            self.events.emit("action_refused", task_id=task_id, action=key, kind=kind, reason=reason[:300])
 
     def _action_waits_for(self, task_id: str, key: str, reason: str) -> None:
         if self._action_waits.get(key) != reason:  # said when the reason changes, not on every tick
@@ -745,7 +754,10 @@ class Delivery:
     # -- following a task -----------------------------------------------------------------------
 
     def reconcile(self) -> None:
-        self.retry_pending()
+        try:
+            self.retry_pending()
+        except OSError as e:  # the journal itself cannot be read: the tasks are followed all the same
+            self.events.emit("reconcile_failed", reason=str(e))
         for task in self.store.tasks("claimed", "dispatched", "publishing"):
             try:
                 self._reconcile(task)
