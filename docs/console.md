@@ -267,8 +267,10 @@ result (a reboot, a killed process) is shown as **interrupted**, never as a succ
 
 **Restart the engine when it is idle.** Restarting the engine ends its tasks' sessions, so the operation first
 asks the runner to start nothing new in the engine: no new tickets, follow-ups, code reviews or runs, which wait
-and start later. It then waits for the engine's running tasks to end, however long they take, showing which ones,
-and restarts `bulava-engine`. While it waits it can be cancelled. Either way the runner takes work again
+and start later. A run that waits past its own time limit ends without having started. The operation waits for the
+running runner to confirm the request; without that confirmation within 10 minutes it ends and restarts nothing.
+It then waits for the engine's running tasks to end, however long they take, showing which ones, and restarts
+`bulava-engine`. While it waits it can be cancelled. Either way the runner takes work again
 afterwards, also when the machine restarted mid-operation.
 
 **Restart the runner** restarts it straight away. A task in work keeps going, since its session belongs to the
