@@ -293,3 +293,22 @@ def test_run_reports_to_the_slack_webhook_and_keeps_its_url_out_of_the_log(cfg, 
     assert not any("stopped" in p for p in posts)
     log = cfg.paths.events.read_text()
     assert "XXXXsecretXXXX" not in log and "slack_sent" in log
+
+
+def test_the_credentials_file_is_never_readable_by_others_even_while_it_is_written(tmp_path, monkeypatch):
+    import os
+    from arceus_runner import gitops
+    modes = []
+    real = os.fdopen
+
+    def seen(fd, *a, **kw):
+        modes.append(os.fstat(fd).st_mode & 0o777)
+        return real(fd, *a, **kw)
+    monkeypatch.setattr(gitops.os, "fdopen", seen)
+    monkeypatch.setattr(gitops.os, "umask", os.umask)
+    old = os.umask(0o022)
+    try:
+        assert gitops.write_git_credentials("https://gitlab.example.com", "bot", "tok", home=tmp_path)
+    finally:
+        os.umask(old)
+    assert modes == [0o600] and (tmp_path / ".git-credentials").stat().st_mode & 0o777 == 0o600

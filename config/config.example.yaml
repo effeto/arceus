@@ -92,6 +92,7 @@ slack:
 schedule:
   timezone: Europe/Kyiv
   working_hours: { days: [mon, tue, wed, thu, fri], from: "09:00", to: "19:00" }
+  # How often the tracker and the code host are asked: at least 1m; the local pass at least 30s.
   poll_working: 2m
   poll_off_hours: 10m
   poll_local: 2m                       # local health
@@ -103,6 +104,7 @@ http:
   connect_timeout: 10s
   read_timeout: 30s
   slow_response: 10s
+  # backoff.start: more than 0 and no more than max.
   backoff: { start: 1m, max: 15m, jitter: 0.2 }
 
 limits:

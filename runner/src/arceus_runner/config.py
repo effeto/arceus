@@ -377,6 +377,15 @@ class Schedule(Strict):
 
     _accept_old = _accept_retired("schedule", ("repo_sync",))
 
+    @model_validator(mode="after")
+    def _not_too_often(self) -> Schedule:
+        """The tracker and the code host are the company's: asked no more often than once a minute, and the local
+        pass (which follows tasks and reads their tickets) no more often than every half minute."""
+        for name, least in (("poll_working", "1m"), ("poll_off_hours", "1m"), ("poll_local", "30s")):
+            if getattr(self, name) < parse_duration(least):
+                raise ValueError(f"{name} must be at least {least}")
+        return self
+
     @field_validator("timezone")
     @classmethod
     def _tz(cls, v: str) -> str:
@@ -395,6 +404,12 @@ class Backoff(Strict):
     start: Duration = timedelta(minutes=1)
     max: Duration = timedelta(minutes=15)
     jitter: float = Field(default=0.2, ge=0, lt=1)
+
+    @model_validator(mode="after")
+    def _start_within_max(self) -> Backoff:
+        if not timedelta(0) < self.start <= self.max:
+            raise ValueError("'start' must be more than 0 and no more than 'max'")
+        return self
 
 
 class HttpConfig(Strict):

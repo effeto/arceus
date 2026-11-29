@@ -5,9 +5,10 @@ from pathlib import Path
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from arceus_runner.cli import EXIT_CHECK_FAILED, EXIT_CONFIG, EXIT_OK, main
-from arceus_runner.config import ConfigError, load_config, load_secrets, parse_duration
+from arceus_runner.config import Config, ConfigError, load_config, load_secrets, parse_duration
 from arceus_runner.health import autostart  # the real one: conftest stands in for it in every other test
 
 from .conftest import EXAMPLE, example_raw
@@ -381,3 +382,22 @@ def test_a_config_without_the_retired_keys_has_no_warning_and_a_typo_is_still_an
     raw["schedule"]["repo_synk"] = "24h"
     with pytest.raises(ConfigError, match="repo_synk"):
         load_config(write(tmp_path, raw))
+
+
+@pytest.mark.parametrize("key, value, least", [("poll_working", "30s", "1m"), ("poll_off_hours", "0s", "1m"),
+                                               ("poll_local", "5s", "30s")])
+def test_the_company_services_are_not_polled_more_often_than_the_floor(key, value, least):
+    raw = example_raw()
+    raw["schedule"][key] = value
+    with pytest.raises(ValidationError, match=f"{key} must be at least {least}"):
+        Config.model_validate(raw)
+    raw["schedule"][key] = least
+    Config.model_validate(raw)
+
+
+@pytest.mark.parametrize("backoff", [{"start": "20m", "max": "15m"}, {"start": "0s", "max": "15m"}])
+def test_a_backoff_that_starts_past_its_ceiling_or_at_zero_is_refused(backoff):
+    raw = example_raw()
+    raw["http"]["backoff"] = backoff
+    with pytest.raises(ValidationError, match="'start' must be more than 0 and no more than 'max'"):
+        Config.model_validate(raw)

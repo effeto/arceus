@@ -1249,6 +1249,26 @@ def test_changed_lines_follow_renames_spaces_quotes_and_deleted_files(tmp_path):
     assert set(lines) == set(files)
 
 
+
+def test_changed_lines_read_lines_that_start_like_file_headers_as_lines_and_ignore_the_repos_prefix_settings(tmp_path):
+    from arceus_runner.gitops import Git
+    repo = tmp_path / "r"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "c.txt").write_text("".join(f"{i}\n" for i in range(1, 11)))
+    (repo / "q.sql").write_text("-- comment\nselect 1;\nselect 2;\n")
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base")
+    git(repo, "checkout", "-q", "-b", "f")
+    (repo / "c.txt").write_text("1\n++ i\n" + "".join(f"{i}\n" for i in range(2, 9)) + "+++ j\n9\n10\n")
+    (repo / "q.sql").write_text("select 1;\nselect 2;\n")  # its `-- comment` line removed
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "f")
+    git(repo, "config", "diff.noprefix", "true")  # a setting the agent's repository may carry
+    git(repo, "config", "diff.mnemonicPrefix", "true")
+    g = Git.__new__(Git)
+    g.auth, g.deadline = None, None
+    assert g.changed_lines(repo, "main", "f") == {"c.txt": [[2, 2], [10, 10]], "q.sql": [[1, 1]]}
+
 MAKEFILE_FIT = {**FIT, "file": "Makefile", "line": 22, "basis": "unasked", "text": "A `verify` target nobody asked for",
                 "evidence": "the `verify` target the ticket does not ask for"}
 

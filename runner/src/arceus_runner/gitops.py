@@ -340,16 +340,21 @@ class Git:
         where it happened. Paths are spelled as `changed_files` gives them."""
         # Renames found as `changed_files` finds them, so a moved file counts by what changed in it; the lines of the
         # code are not ours to read, so whatever bytes they hold never stop it.
+        # The prefixes are given, so a repository's diff.noprefix or diff.mnemonicPrefix never changes the names.
         out = self._run(["-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff",
-                         f"{default}...{sha}"], repo, errors="replace").stdout
+                         "--src-prefix=a/", "--dst-prefix=b/", f"{default}...{sha}"], repo, errors="replace").stdout
         lines: dict[str, list[list[int]]] = {}
         old = new = None
+        header = False  # between `diff --git` and the file's first hunk: `---`/`+++` there name the file, and only there
         for row in out.splitlines():
-            if row.startswith("--- "):
+            if row.startswith("diff --git "):
+                header, old, new = True, None, None
+            elif header and row.startswith("--- "):
                 old = _diff_path(row[4:], "a/")
-            elif row.startswith("+++ "):
+            elif header and row.startswith("+++ "):
                 new = _diff_path(row[4:], "b/")
             elif row.startswith("@@") and (new or old):
+                header = False
                 m = re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", row)
                 if not m:
                     continue
@@ -638,15 +643,18 @@ def write_git_credentials(base_url: str, username: str, token: str, home: Path |
     changed = kept + [line] != lines
     if changed:
         tmp = store.with_suffix(".tmp")
-        tmp.write_text("\n".join(kept + [line]) + "\n")
-        tmp.chmod(0o600)
+        tmp.unlink(missing_ok=True)  # created anew below, so its mode is 600 from the start, never the umask's
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write("\n".join(kept + [line]) + "\n")
         tmp.replace(store)
     store.chmod(0o600)
     env = {**base_env(), "HOME": str(home)}
     key = f"credential.{host_url}.helper"
     current = subprocess.run(["git", "config", "--global", "--get", key], env=env, capture_output=True,
-                             text=True).stdout.strip()
+                             text=True, timeout=LOCAL_TIMEOUT).stdout.strip()
     if current != "store":
-        subprocess.run(["git", "config", "--global", key, "store"], env=env, check=True, capture_output=True)
+        subprocess.run(["git", "config", "--global", key, "store"], env=env, check=True, capture_output=True,
+                       timeout=LOCAL_TIMEOUT)
         changed = True
     return changed
