@@ -20,7 +20,7 @@ from arceus_runner.console.web import Settings, create_app  # noqa: E402
 from arceus_runner.db import ReviewStore  # noqa: E402
 from arceus_runner.workspace_run import report_address  # noqa: E402
 
-from tests.conftest import css_rules  # noqa: E402
+from tests.conftest import Styled  # noqa: E402
 from tests.test_console_auth import console_raw, console_settings, csrf_of, make_admin, PASSWORD, post, signed_in  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("cheap_passwords")  # see conftest
@@ -247,56 +247,40 @@ def test_the_page_warns_when_the_agent_would_get_nothing(w):
     assert "is empty (comments only)" in page and "a run would stop at once" in page
 
 
-def _wrap_of(element, css: str) -> str:
-    """The overflow-wrap the element ends up with: overflow-wrap is inherited, so the nearest element (itself, then
-    those around it) a rule of `css` sets it on decides, the last such rule winning."""
-    page = next(p for p in element.parents if p.name == "[document]")
-    setting = []  # (the elements a rule's selector matches, the value it sets), in the stylesheet's order
-    for selectors, props in css_rules(css):
-        if "overflow-wrap" in props:
-            for sel in selectors:
-                try:
-                    setting.append(({id(e) for e in page.select(sel)}, props["overflow-wrap"]))
-                except Exception:  # noqa: BLE001 - :hover and the like
-                    pass
-    for el in [element, *(p for p in element.parents if p.name != "[document]")]:
-        values = [value for matched, value in setting if id(el) in matched]
-        if values:
-            return values[-1]
-    return "normal"
-
-
 def test_a_long_path_wraps_wherever_the_instructions_page_shows_it(w):
     """The file's full path has no spaces to break at. Each place the page shows it (above the editor; with a file
-    that cannot be read also the notice that says so and the status line under "What the agent gets") gets
-    overflow-wrap: anywhere from the console's stylesheet, so on a phone it never stretches the form past the
+    that cannot be read also the notice that says so and the status line under "What the agent gets") ends up with
+    overflow-wrap: anywhere once the console's stylesheet cascades, so on a phone it never stretches the form past the
     screen."""
-    from bs4 import BeautifulSoup
     from arceus_runner.console.assets import CONSOLE_CSS
     qa = person(w.settings, "q@example.com", {"qa"})
     path = str(w.instructions)
     w.instructions.parent.mkdir(parents=True, exist_ok=True)
     w.instructions.write_text("Check sign-in.\n")
-    readable = BeautifulSoup(qa.get("/qa/scenarios/1/instructions/").text, "html.parser")
+    readable = Styled(qa.get("/qa/scenarios/1/instructions/").text, CONSOLE_CSS)
     w.instructions.chmod(0)
     try:
-        unreadable = BeautifulSoup(qa.get("/qa/scenarios/1/instructions/").text, "html.parser")
+        unreadable = Styled(qa.get("/qa/scenarios/1/instructions/").text, CONSOLE_CSS)
     finally:
         w.instructions.chmod(0o644)
 
-    def place(page, where: str):
-        [text] = [t for t in page.find_all(string=lambda x: x and path in x) if t.find_parent(*where.split("."))]
-        return text.parent
+    def holding(page: Styled) -> list:
+        """The innermost elements whose own text holds the path."""
+        return [e for e in page.root.iter_subtree()
+                if path in (e.etree_element.text or "") or any(path in (c.tail or "") for c in e.etree_element)]
 
-    places = {"above the editor": place(readable, "code.lit"),
-              "above the editor, unreadable": place(unreadable, "code.lit"),
-              "the notice": place(unreadable, "p.notice"),
-              "the status line": place(unreadable, "p.value-line")}
+    def place(page: Styled, selector: str):
+        [element] = [e for e in holding(page) if any(e.etree_element is m.etree_element for m in page.all(selector))]
+        return element
+
+    places = {"above the editor": (readable, place(readable, ".file-split code.lit")),
+              "above the editor, unreadable": (unreadable, place(unreadable, ".file-split code.lit")),
+              "the notice": (unreadable, place(unreadable, "p.notice")),
+              "the status line": (unreadable, place(unreadable, "p.value-line"))}
     for page in (readable, unreadable):  # and nowhere else
-        shown = [t.parent for t in page.find_all(string=lambda x: x and path in x)]
-        assert all(any(e is p for p in places.values()) for e in shown), [e.name for e in shown]
-    for where, element in places.items():
-        assert _wrap_of(element, CONSOLE_CSS) == "anywhere", where
+        assert len(holding(page)) == sum(1 for p, _ in places.values() if p is page)
+    for where, (page, element) in places.items():
+        assert page.value(element, "overflow-wrap", inherited=True) == "anywhere", where
 
 
 # -- scenarios ---------------------------------------------------------------------------------------------------

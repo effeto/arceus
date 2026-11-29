@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import urllib.error
 import urllib.request
@@ -19,7 +20,7 @@ from arceus_runner.metrics import Metrics
 from arceus_runner.cli import qa_check
 from arceus_runner.qa import Limits, index_rows, load_findings, outcome_of
 
-from .conftest import GL_TOKEN, YT_TOKEN, css_rules, org_words, read_events
+from .conftest import GL_TOKEN, YT_TOKEN, Styled, org_words, read_events
 from .harness import agent_folder, ended, git, take, World
 
 EXAMPLE = Path(__file__).parents[2] / "config" / "qa-instructions.example.md"
@@ -1644,62 +1645,53 @@ class _Page(HTMLParser):
                 self.off[-1] = " ".join((self.off[-1] + " " + data).split())
 
 
-def _with_filters(body: str, **checked: str):
-    """The report page with the given radios checked (by name: qa_show="ok"), and what its stylesheet then does: the
-    elements a rule hides, and the ones a rule for a checked filter colours."""
-    from bs4 import BeautifulSoup
-    soup = BeautifulSoup(body, "html.parser")
-    for radio in soup.select("input.qa-radio"):
-        want = checked.get(radio["name"].replace("-", "_"), "all")
-        if radio["id"] == f"{radio['name']}-{want}":
-            radio["checked"] = ""
-        elif radio.has_attr("checked"):
-            del radio["checked"]
-    hidden, lit = set(), set()
-    for selectors, props in css_rules(qa_report.STYLE):
-        for sel in selectors:
-            try:
-                found = soup.select(sel)
-            except Exception:  # noqa: BLE001 - :hover and the like: nothing a filter does
-                continue
-            if props.get("display") == "none":
-                hidden |= {id(e) for e in found}
-            if ":checked" in sel and props.get("color"):
-                lit |= {id(e) for e in found}
-    shown = lambda e: not any(id(x) in hidden for x in [e, *e.parents])  # noqa: E731
-    return soup, shown, lambda e: id(e) in lit
+def _with_filters(body: str, **checked: str) -> Styled:
+    """The report page with the given radios checked (by name: qa_show="ok"), the others not, and its stylesheet
+    applied."""
+    def radio(m):
+        name, rid = m["name"], m["id"]
+        on = rid == f"{name}-{checked.get(name.replace('-', '_'), 'all')}"
+        return f'<input type="radio" class="qa-radio" name="{name}" id="{rid}"{" checked" if on else ""}>'
+    page = re.sub(r'<input type="radio" class="qa-radio" name="(?P<name>[\w-]+)" id="(?P<id>[\w-]+)"(?: checked)?>',
+                  radio, body)
+    return Styled(page, qa_report.STYLE)
 
 
 def test_each_filter_shows_exactly_its_items_and_lights_its_own_label():
     """
     Test the report page with its stylesheet, each filter checked in turn: every item a filter is for is visible and
-    every other one hidden (a group of checks with none of its kind goes too), and the filter's own label is lit while
-    the others of its row are not.
+    every other one hidden (a group of checks with none of its kind goes too), and the filter's own label has a colour
+    of its own while the others of its row keep theirs.
     """
     findings = [{"title": f"A {kind} problem", "severity": "minor", "type": kind, "steps": [], "evidence": [],
                  "code": []} for kind in qa_report.TYPES]
     __, body = qa_report.run_body(_qa_run_view(findings=findings), "acme", ZoneInfo("UTC"))
     page = _Page(body)
     assert {f"qa-type-{k}" for k in qa_report.TYPES} <= set(page.inputs)  # every type has a filter here
+    rest = _with_filters(body, qa_show="none", qa_type="none")  # no filter checked: what a label looks like unlit
+    unlit = {lb.etree_element.get("for"): rest.value(lb, "color", inherited=True) for lb in rest.all(".qa-filter label")}
     for kind in [r.removeprefix("qa-show-") for r in page.inputs if r.startswith("qa-show-")]:
-        soup, shown, lit = _with_filters(body, qa_show=kind)
-        checks = soup.select(".qa-checks .qa-item")
-        found = soup.select(".qa-finding")
+        p = _with_filters(body, qa_show=kind)
+        checks, found = p.all(".qa-checks .qa-item"), p.all(".qa-finding")
         assert checks and found
         for item in checks:
-            assert shown(item) == (kind == "all" or kind in item["class"]), (kind, item["class"])
+            assert p.shown(item) == (kind == "all" or kind in item.classes), (kind, item.classes)
         for item in found:
-            assert shown(item) == (kind in ("all", "finding")), (kind, item["class"])
-        for group in soup.select(".qa-checks .qa-group"):
-            assert shown(group) == (kind == "all" or bool(group.select(f".qa-item.{kind}"))), kind
-        for label in soup.select('.qa-filter:not(.qa-types) label'):
-            assert lit(label) == (label["for"] == f"qa-show-{kind}"), (kind, label["for"])
+            assert p.shown(item) == (kind in ("all", "finding")), (kind, item.classes)
+        for group in p.all(".qa-checks .qa-group"):
+            assert p.shown(group) == (kind == "all" or bool(list(group.query_all(f".qa-item.{kind}")))), kind
+        for label in p.all(".qa-filter:not(.qa-types) label"):
+            own = label.etree_element.get("for") == f"qa-show-{kind}"
+            lit = p.value(label, "color", inherited=True) != unlit[label.etree_element.get("for")]
+            assert lit == own, (kind, label.etree_element.get("for"))
     for kind in ("all", *qa_report.TYPES):
-        soup, shown, lit = _with_filters(body, qa_type=kind)
-        for item in soup.select(".qa-finding"):
-            assert shown(item) == (kind == "all" or f"qa-type-{kind}" in item["class"]), (kind, item["class"])
-        for label in soup.select(".qa-types label"):
-            assert lit(label) == (label["for"] == f"qa-type-{kind}"), (kind, label["for"])
+        p = _with_filters(body, qa_type=kind)
+        for item in p.all(".qa-finding"):
+            assert p.shown(item) == (kind == "all" or f"qa-type-{kind}" in item.classes), (kind, item.classes)
+        for label in p.all(".qa-types label"):
+            own = label.etree_element.get("for") == f"qa-type-{kind}"
+            lit = p.value(label, "color", inherited=True) != unlit[label.etree_element.get("for")]
+            assert lit == own, (kind, label.etree_element.get("for"))
 
 
 def test_notes_are_listed_with_what_was_left_out():

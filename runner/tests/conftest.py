@@ -141,19 +141,62 @@ def w(tmp_path, secrets):
         yield world
 
 
-def css_rules(style: str) -> list[tuple[list[str], dict[str, str]]]:
-    """The stylesheet's rules as (selectors, the properties it sets), comments dropped and @media blocks flattened. A
-    property is the last one of its name in the block; custom properties (--name) are not properties of the element."""
-    style = re.sub(r"/\*.*?\*/", "", style, flags=re.S)
-    rules = []
-    for block in re.sub(r"@media[^{]*\{", "", style).split("}"):
-        if "{" not in block:
-            continue
-        head, body = block.rsplit("{", 1)
-        props = {}
-        for decl in body.split(";"):
-            name, colon, value = decl.partition(":")
-            if colon and not name.strip().startswith("--"):
-                props[name.strip().lower()] = value.strip()
-        rules.append(([x.strip() for x in head.split(",") if x.strip()], props))
-    return rules
+class Styled:
+    """A page with its stylesheet applied the way a browser cascades it: the HTML parsed by html5lib, the CSS by
+    tinycss2, its selectors matched by cssselect2 in order of specificity and then of the stylesheet, !important
+    last. Every @media block counts (a page as wide as all of them allow); custom properties (--x) are not
+    properties."""
+
+    def __init__(self, html: str, css: str):
+        import cssselect2
+        import html5lib
+        import tinycss2
+        self.root = cssselect2.ElementWrapper.from_html_root(html5lib.parse(html, namespaceHTMLElements=False))
+        matcher = cssselect2.Matcher()
+
+        def add(rules):
+            for rule in rules:
+                if rule.type == "qualified-rule":
+                    decls = [(d.lower_name, tinycss2.serialize(d.value).strip(), d.important)
+                             for d in tinycss2.parse_declaration_list(rule.content, skip_comments=True,
+                                                                      skip_whitespace=True)
+                             if d.type == "declaration" and not d.name.startswith("--")]
+                    for one in tinycss2.serialize(rule.prelude).split(","):
+                        try:
+                            compiled = cssselect2.compile_selector_list(one)
+                        except cssselect2.SelectorError:  # a vendor pseudo-element (::-webkit-…): not an element
+                            continue
+                        for selector in compiled:
+                            matcher.add_selector(selector, decls)
+                elif rule.type == "at-rule" and rule.lower_at_keyword == "media" and rule.content:
+                    add(tinycss2.parse_rule_list(rule.content, skip_comments=True, skip_whitespace=True))
+        add(tinycss2.parse_stylesheet(css, skip_comments=True, skip_whitespace=True))
+        self._set: dict[int, dict[str, str]] = {}
+        for el in self.root.iter_subtree():
+            values, important = {}, {}
+            for _specificity, _order, pseudo, decls in matcher.match(el):  # lowest first, then in stylesheet order
+                if pseudo:
+                    continue  # ::before and the like style a box of their own, not this element
+                for name, value, bang in decls:
+                    (important if bang else values)[name] = value
+            self._set[id(el.etree_element)] = values | important
+
+    def all(self, selector: str) -> list:
+        return list(self.root.query_all(selector))
+
+    def value(self, el, prop: str, inherited: bool = False) -> str | None:
+        """What the cascade sets `prop` to on the element; for an inherited property, from the nearest element
+        around it that has it set."""
+        for e in [el, *reversed(el.ancestors)] if inherited else [el]:
+            got = self._set.get(id(e.etree_element), {}).get(prop)
+            if got is not None:
+                return got
+        return None
+
+    def shown(self, el) -> bool:
+        return all(self.value(e, "display") != "none" for e in [el, *reversed(el.ancestors)])
+
+    @staticmethod
+    def text(el) -> str:
+        return "".join(el.etree_element.itertext())
+
