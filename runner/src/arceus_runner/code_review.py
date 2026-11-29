@@ -65,11 +65,12 @@ from arceus_runner import materials
 from arceus_runner.merges import MergeWatch
 from arceus_runner.review_text import (AUTO_PREFIX, FIX_KIND, REPORT_CRITERIA, ReviewTexts, _auto_of, _when,
                                        attention_matches)
+from arceus_runner.run_lifecycle import STEP_ERRORS, changed, past, step_each, write_atomic
 from arceus_runner.config import DOC_PATHS, TEST_PATHS, RepoChecks
 from arceus_runner.db import ACTIVE_STATES, REVIEW_UNDER_WAY, ReviewRequest, ReviewStore, Task
 from arceus_runner.texts import ProjectNotesError
-from arceus_runner.engine import EngineError, ReportReview
-from arceus_runner.gitops import HOME_BRANCH, GitError, restore_workspace
+from arceus_runner.engine import ReportReview
+from arceus_runner.gitops import HOME_BRANCH, restore_workspace
 from arceus_runner.http import AuthError, NotFound, ServiceError
 from arceus_runner.integrations import Approval, Comment, Issue, IssueDetails, MRStatus, Note, key_part
 from arceus_runner.screening import is_decision, trusted
@@ -286,15 +287,11 @@ class ReviewAgent(ReviewTexts, MergeWatch):
         go beside the extra directories, outside the workspace; the engine copies them when it takes the task."""
         path = self._extra_dirs(row).parent / "report-criteria.md"
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(REPORT_CRITERIA, encoding="utf-8")
-        tmp.replace(path)
+        write_atomic(path, REPORT_CRITERIA)
         return ReportReview(rounds=REPORT_ROUNDS, criteria=path, at_limit="ask")
 
     def _note_waiting(self, row: ReviewRequest, reason: str, **fields) -> None:
-        seen = (reason, *sorted((k, str(v)) for k, v in fields.items()))
-        if self._waiting.get(row.id) != seen:
-            self._waiting[row.id] = seen
+        if changed(self._waiting, row.id, reason, fields):
             self.events.emit("review_waits", task_id=row.task_id, review=row.id, reason=reason, **fields)
 
     # -- requests (the tracker's poll) ------------------------------------------------------------
@@ -524,7 +521,7 @@ class ReviewAgent(ReviewTexts, MergeWatch):
                 return
             try:
                 self._prepare(row, task)
-            except (ServiceError, EngineError, GitError, OSError) as e:  # OSError: a full disk, a file it may not write
+            except STEP_ERRORS as e:
                 self.events.emit("review_step_failed", task_id=row.task_id, review=row.id, step="prepare",
                                  reason=str(e))
             return  # one at a time
@@ -683,29 +680,23 @@ class ReviewAgent(ReviewTexts, MergeWatch):
             self._settled(row, None, f"the execution engine did not accept the review ({reply.why()})")
 
     def _overdue(self, row: ReviewRequest) -> bool:
-        started = parse_time(row.started_at) if row.started_at else self.d.now()
-        return self.d.now() - started > self.rc.timeout
+        return past(self.d.now(), row.started_at, self.rc.timeout)
 
     # -- following one ------------------------------------------------------------------------------
 
     def reconcile(self) -> None:
         """Every review past its start, each where it stands: dispatched, followed, put back, published."""
-        for row in self.store.reviews("preparing", "running", "restoring", "publishing"):
-            try:
-                if row.state == "preparing":
-                    if self.d.engine.show(row.id) is not None:  # dispatched before a crash, never recorded
-                        self.store.update_review(row.id, state="running")
-                    else:
-                        self._dispatch(row)
-                elif row.state == "running":
-                    self._follow(row)
-                elif row.state == "restoring":
-                    self._restore(row)
-                else:
-                    self._publish(row)
-            except (ServiceError, EngineError, GitError, OSError) as e:  # OSError: a full disk, a file it may not write
-                self.events.emit("review_step_failed", task_id=row.task_id, review=row.id, step=row.state,
-                                 reason=str(e))
+        step_each(self.store.reviews("preparing", "running", "restoring", "publishing"),
+                  {"preparing": self._step_preparing, "running": self._follow, "restoring": self._restore,
+                   "publishing": self._publish},
+                  lambda row, e: self.events.emit("review_step_failed", task_id=row.task_id, review=row.id,
+                                                  step=row.state, reason=str(e)))
+
+    def _step_preparing(self, row: ReviewRequest) -> None:
+        if self.d.engine.show(row.id) is not None:  # dispatched before a crash, never recorded
+            self.store.update_review(row.id, state="running")
+        else:
+            self._dispatch(row)
 
     def _follow(self, row: ReviewRequest) -> None:
         show = self.d.engine.show(row.id)

@@ -47,14 +47,14 @@ from arceus_runner.code_review import ReviewAgent
 from arceus_runner.config import Config
 from arceus_runner.db import AgentRun, ReviewStore, Task
 from arceus_runner.texts import ProjectNotesError, project_notes
-from arceus_runner.engine import EngineError, ReportReview
+from arceus_runner.engine import ReportReview
 from arceus_runner.gitops import HOME_BRANCH, GitError, restore_workspace
-from arceus_runner.http import ServiceError
 from arceus_runner.integrations import Repo
 from arceus_runner.replies import unattributed
 from arceus_runner.screening import MAX_CHARS, POLICY_VERSION, ScreenUnavailable, digest, mechanical_notes, trusted
 from arceus_runner.workspace import AgentContext
 from arceus_runner.times import parse_time
+from arceus_runner.run_lifecycle import STEP_ERRORS, changed, past, step_each, write_atomic
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 SLOT_GRACE = timedelta(hours=1)   # a scheduled time is queued within this long after it, never later
@@ -186,12 +186,6 @@ def claim_folder(root: Path) -> str:
         root.mkdir(parents=True, exist_ok=True)
         write_atomic(root / FOLDER_MARK, FOLDER_MARK_TEXT)
     return ""
-
-
-def write_atomic(path: Path, text: str) -> None:
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
 
 
 class WorkspaceRun:
@@ -362,9 +356,7 @@ class WorkspaceRun:
         return report_address(self.cfg, self.KIND, self.c.port, run.n)
 
     def _note_waiting(self, run: AgentRun, reason: str, **fields) -> None:
-        seen = (reason, *sorted((k, str(v)) for k, v in fields.items()))
-        if self._waiting.get(run.id) != seen:
-            self._waiting[run.id] = seen
+        if changed(self._waiting, run.id, reason, fields):
             self.emit("waits", task_id=run.id, run=run.n, reason=reason, **fields)
 
     def _cleared(self, text: str, ref: str, kind: str, message: dict) -> str:
@@ -471,7 +463,7 @@ class WorkspaceRun:
                 return
             try:
                 self._prepare(run)
-            except (ServiceError, EngineError, GitError, OSError) as e:
+            except STEP_ERRORS as e:
                 self.emit("step_failed", task_id=run.id, run=run.n, step="prepare", reason=str(e))
             return  # one at a time
 
@@ -762,8 +754,7 @@ class WorkspaceRun:
         counts its timeout from its start."""
         if run.deadline:
             return self.d.now() > parse_time(run.deadline)
-        started = parse_time(run.started_at) if run.started_at else self.d.now()
-        return self.d.now() - started > self.c.timeout
+        return past(self.d.now(), run.started_at, self.c.timeout)
 
     def _given(self, run: AgentRun) -> timedelta:
         """How long the run was given."""
@@ -775,37 +766,30 @@ class WorkspaceRun:
 
     def reconcile(self) -> None:
         """Every run past its start, each where it stands: dispatched, followed, reviewed, put back, published."""
-        for run in self.store.runs(self.KIND, "preparing", "running", "reviewing", "restoring", "publishing"):
-            try:
-                if run.state == "preparing":
-                    # The engine first: a dispatch it took before a crash was never recorded, and a stop then is a
-                    # stop of a live worker, followed as one (`_follow`), never a cleanup under it. The engine says
-                    # the same of a task it has no record of and of one whose record it cannot read: then the
-                    # worker's session, kept before the dispatch, says whether one runs.
-                    snap = json.loads(run.snapshot or "{}")
-                    if snap.get("stopping"):
-                        # A stop begun (an older runner's refused dispatch left it so): seen through, never a dispatch.
-                        self.store.update_run(run.id, state="running")
-                    elif self.d.engine.show(run.id) is not None:
-                        self.store.update_run(run.id, state="running")
-                    elif snap.get("asked") and snap.get("session") and self.d.engine.session_alive(snap["session"]) \
-                            and self._ours(run, snap["session"]):
-                        self.store.update_run(run.id, state="running")
-                    elif run.stop_requested:
-                        if not (run.folder and self._foreign_worker(run, self.root(run))):
-                            self._settled(run, None, self.stopped)
-                    else:
-                        self._dispatch(run)
-                elif run.state == "running":
-                    self._follow(run)
-                elif run.state == "reviewing":
-                    self._review(run)
-                elif run.state == "restoring":
-                    self._restore(run)
-                else:
-                    self._publish(run)
-            except (ServiceError, EngineError, GitError, OSError) as e:
-                self.emit("step_failed", task_id=run.id, run=run.n, step=run.state, reason=str(e))
+        step_each(self.store.runs(self.KIND, "preparing", "running", "reviewing", "restoring", "publishing"),
+                  {"preparing": self._step_preparing, "running": self._follow, "reviewing": self._review,
+                   "restoring": self._restore, "publishing": self._publish},
+                  lambda run, e: self.emit("step_failed", task_id=run.id, run=run.n, step=run.state, reason=str(e)))
+
+    def _step_preparing(self, run: AgentRun) -> None:
+        # The engine first: a dispatch it took before a crash was never recorded, and a stop then is a
+        # stop of a live worker, followed as one (`_follow`), never a cleanup under it. The engine says
+        # the same of a task it has no record of and of one whose record it cannot read: then the
+        # worker's session, kept before the dispatch, says whether one runs.
+        snap = json.loads(run.snapshot or "{}")
+        if snap.get("stopping"):
+            # A stop begun (an older runner's refused dispatch left it so): seen through, never a dispatch.
+            self.store.update_run(run.id, state="running")
+        elif self.d.engine.show(run.id) is not None:
+            self.store.update_run(run.id, state="running")
+        elif snap.get("asked") and snap.get("session") and self.d.engine.session_alive(snap["session"]) \
+                and self._ours(run, snap["session"]):
+            self.store.update_run(run.id, state="running")
+        elif run.stop_requested:
+            if not (run.folder and self._foreign_worker(run, self.root(run))):
+                self._settled(run, None, self.stopped)
+        else:
+            self._dispatch(run)
 
     def _follow(self, run: AgentRun) -> None:
         show = self.d.engine.show(run.id)
