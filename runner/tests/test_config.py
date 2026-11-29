@@ -398,26 +398,63 @@ def test_a_backoff_that_starts_past_its_ceiling_or_at_zero_is_refused(backoff):
         Config.model_validate(raw)
 
 
+def example_paths(text: str) -> set[tuple[str, ...]]:
+    """Every key config.example.yaml names, as its full path: set or in a comment ("  # key:" is a key at the indent
+    of its "#"; each space after the first one more indent), and the keys of an inline {…} under the key before it."""
+    import re
+    out: set[tuple[str, ...]] = set()
+    stack: list[tuple[int, str]] = []
+    for line in text.splitlines():
+        m = re.match(r"^( *)(#( +))?([A-Za-z_][\w./*-]*|\*):(.*)$", line)
+        if not m:
+            continue
+        indent = len(m.group(1)) + (len(m.group(3)) - 1 if m.group(2) else 0)
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        path = (*(k for _, k in stack), m.group(4))
+        out.add(path)
+        stack.append((indent, m.group(4)))
+        inline = re.match(r"\s*\{(.*)\}", m.group(5))
+        if inline:
+            out |= {(*path, k) for k in re.findall(r"([A-Za-z_]\w*)\s*:", inline.group(1))}
+    return out
+
+
 def test_every_key_of_the_schema_is_named_in_its_section_of_the_example():
     """CLAUDE.md: a key goes into config.py, config/config.example.yaml and its doc together. Each key the schema
-    knows is named in its top-level section of the example, set or in a comment."""
-    import re
+    knows is named in the example at its own place, set or in a comment; under a mapping the example's own names
+    (a repository, a tracker login) stand for any."""
     import typing
     from pydantic import BaseModel
 
-    text = EXAMPLE.read_text()
-    sections: dict[str, str] = {}
-    # A section is its line and what follows it indented, or commented with the indent kept ("#   key:").
-    for m in re.finditer(r"^#? ?([a-z_]+):[^\n]*\n((?:[ \t][^\n]*\n|#  [^\n]*\n|\n)*)", text, re.M):
-        sections[m.group(1)] = sections.get(m.group(1), "") + m.group(0)
+    named = example_paths(EXAMPLE.read_text())
 
-    def keys(model, prefix=""):
+    def keys(model, prefix=()):
         for name, f in model.model_fields.items():
-            name = f.alias or name  # as config.yaml spells it
-            yield prefix + name
-            for t in (f.annotation, *typing.get_args(f.annotation)):
+            path = (*prefix, f.alias or name)  # as config.yaml spells it
+            yield path
+            if typing.get_origin(f.annotation) is dict:  # {any name: a model}
+                for v in typing.get_args(f.annotation)[1:]:
+                    if isinstance(v, type) and issubclass(v, BaseModel):
+                        yield from keys(v, (*path, "*"))
+                continue
+            for t in (f.annotation, *typing.get_args(f.annotation)):  # a model, or one of an Optional/Union
                 if isinstance(t, type) and issubclass(t, BaseModel):
-                    yield from keys(t, f"{prefix}{name}.")
-    missing = [k for k in keys(Config) if k.split(".")[0] != "type" and not re.search(
-        rf"(^|[\s{{,#]){re.escape(k.split('.')[-1])}\s*:", sections.get(k.split(".")[0], ""), re.M)]
+                    yield from keys(t, path)
+
+    def found(path):
+        return any(len(p) == len(path) and all(a == "*" or a == b for a, b in zip(path, p)) for p in named)
+    missing = [".".join(k) for k in keys(Config) if not found(k)]
     assert missing == []
+
+
+def test_the_examples_commented_register_and_token_names_pass_the_schema():
+    """What config.example.yaml shows in comments for the advisory register and the token variables is valid."""
+    raw = example_raw()
+    raw["secops"].update(enabled=True, register={
+        "type": "files", "advisories": "~/arceus/data/secops/advisories",
+        "verdicts": "~/arceus/data/secops/verdicts.json", "author": "ACME Security <security@example.com>",
+        "token_env": "ADVISORY_REGISTER_TOKEN"})
+    raw["tracker"]["token_env"], raw["code_host"]["token_env"] = "YOUTRACK_TOKEN", "GITLAB_TOKEN"
+    raw["code_host"]["approver"] = {"user": "acme-review-bot", "token_env": "GITLAB_REVIEW_TOKEN"}
+    Config.model_validate(raw)

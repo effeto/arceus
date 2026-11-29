@@ -33,6 +33,7 @@ tracker:
   #     remove: [in development]
   #   answered:                        # research ticket (agent-research): the answer is posted, each /continue too
   #     add: [answered]
+  #     remove: []
   # Tags that name a platform, and the repositories (workspace paths) its work goes to. Every tag reaches the
   # agent and the reviewers anyway; a tag listed here also holds back the MRs until one of its repositories changed.
   # platforms:
@@ -57,6 +58,7 @@ tracker:
 # Repositories, MRs and CI. `type`: gitlab.
 code_host:
   type: gitlab
+  # token_env: GITLAB_TOKEN            # the variable in secrets.env with its token (each type has a default)
   bot_user: acme-agent-bot             # the bot's username
   git_author: { name: "ACME Agent", email: "acme-agent-bot@example.com" }
   exclude_repos: []                    # repositories the agent never gets, e.g. [acme-infra]
@@ -129,8 +131,8 @@ health:
   ram_warn_gb: 2
   token_expiry_warn_days: 14
   # Exits 0 only while the dev stack is up; a failure stops new tasks. Leave out until the stack exists.
-  #   devstack_check: "cd ~/arceus/acme/<repo> && docker compose ps --status running --quiet | grep -q ."
-  #   devstack_check: "make devstack-status"
+  # devstack_check: "cd ~/arceus/acme/<repo> && docker compose ps --status running --quiet | grep -q ."
+  # devstack_check: "make devstack-status"
 
 bulava:
   codex_unavailable: fail              # fail | wait, when Codex is out of quota or signed out
@@ -234,7 +236,7 @@ secops:
   #   advisories: ~/arceus/data/secops/advisories      # one OSV record per .json file
   #   verdicts: ~/arceus/data/secops/verdicts.json     # optional: the OpenVEX document verdicts go to with `post`
   #   author: "ACME Security <security@example.com>"   # the document's author, required with verdicts
-  #   token_env: …                 # a register of your own that needs a token: its variable in secrets.env
+  #   token_env: ADVISORY_REGISTER_TOKEN   # a register of your own that needs a token: its variable in secrets.env
   instructions: ~/arceus/data/secops/instructions.md   # optional notes on your stack; setup.sh creates a template
   reports: ~/arceus/data/secops/runs                 # report.html, result.json per run
   # schedule: { days: [sat], at: "03:00" }           # in schedule.timezone
@@ -302,7 +304,7 @@ assistant:
   port: 8190                                # 127.0.0.1; another project's assistant on this machine needs another
   web: true                                 # the web chat at /assistant/ (the console's project only)
   allowed_users: [lead@example.com]         # console accounts let into the web chat
-  ticket_creators: [lead@example.com]       # who may have tickets made; empty: anyone she talks to
+  ticket_creators: [lead@example.com]       # who may have tickets made; empty and no slack.creator_channels: anyone
   expert: lead@example.com                  # whom she calls for what is past her
   provider: claude                          # claude | codex: what writes her replies
   auth: subscription                        # subscription (the factory's own sign-in) | api_key (assistant.env)

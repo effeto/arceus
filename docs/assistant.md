@@ -35,9 +35,10 @@ browser ─https─▶ console nginx ─ /assistant/ ─▶ auth_request /_conso
   read by the server and its tools process, denied to Claude. Every ticket ends with who asked for it and the draft's
   mark (`fa-<conversation>-<draft>`): a retry after a lost answer or a restart looks for that mark first and returns
   the ticket already made. The ticket goes on the project's board (`board`), in Backlog.
-- **Into work is the manager's:** the runner takes a ticket only when it is in its queued state
-  (`tracker.states.queued`, To Do by default) and its `agent` tag was put on by someone in its `allowed_users` (by the
-  ticket's history), never by its own bot (the tracker's `bot_user`, so `queue_tag` stays `""`).
+- **Into work is the manager's:** the runner takes a ticket only when it is in the runner's queued state
+  (`tracker.states.queued`; To Do in the example config) and its queue tag (`tracker.tags.queue`; `agent` in the
+  example) was put on by someone in its `allowed_users` (by the ticket's history), never by its own bot (the tracker's
+  `bot_user`, so `queue_tag` stays `""`).
   The assistant does not queue tickets. The card under a made ticket reminds the manager of both steps and checks
   them against the ticket itself, reading the runner's own config (`factory.config`): which step is done, whose tag
   the factory accepts, and, once the runner moves the ticket on from the queued state, that the factory took it.
@@ -76,10 +77,12 @@ browser ─https─▶ console nginx ─ /assistant/ ─▶ auth_request /_conso
   of the workspace (not guests, not people from other companies; `allowed_users` is for the web chat), never in channels shared with
   another company, nor in a channel she cannot vouch for. Before anything of hers goes into a channel she asks Slack afresh who is in
   it (`conversations.info`, which needs `channels:read`/`groups:read`); not known means held, not posted. Anyone of
-  the workspace may talk to her; tickets are proposed and made only for `ticket_creators` and, with `slack.creator_channels` and
-  `slack.creator_domain` set, for members of those channels with an e-mail of that domain (as Slack last listed
-  them), judged by the messages the
-  turn answers (the server hands their ids to her tools), and `call_expert` sends the `expert` a Slack message. Everyone else gets a note only they see. Every message is written down before Slack is told it
+  the workspace may talk to her; who may have tickets proposed and made (judged by the messages the
+  turn answers) is one of two policies. Without `slack.creator_channels` and `slack.creator_domain`: the people in
+  `ticket_creators`, or anyone she talks to when it is empty. With them: the people in `ticket_creators` and the
+  members of those channels with an e-mail of that domain, as Slack last listed them; nobody while both lists are
+  empty (before Slack has answered, the listed people alone). The server hands her tools the ids of the messages the
+  turn answers, and `call_expert` sends the `expert` a Slack message. Everyone else gets a note only they see. Every message is written down before Slack is told it
   arrived, so a resend or a restart never loses or repeats it; messages sent while she is answering are answered
   together. 👀 goes on the message at once and comes off with her answer. Ticket drafts come as cards with
   "Create ticket" / "Dismiss"; the button checks who pressed it and makes the ticket once. Conversations from Slack
@@ -107,7 +110,7 @@ browser ─https─▶ console nginx ─ /assistant/ ─▶ auth_request /_conso
 - **Channels named by the owner:** `slack.listen_channels` are read like project channels and never spoken in, by
   anything she does (no answer to a mention, no reaction, no note), whoever Slack says is there: a channel with the
   client. `slack.partner_channels` are shared with another company on purpose: she reads and answers there, and
-  their people may talk to her (tickets stay for `ticket_creators`). Neither is purged when Slack says it is shared;
+  their people may talk to her (who may have tickets made is the same policy as above). Neither is purged when Slack says it is shared;
   every other channel keeps the rules above. `slack.history_days` (120) is how far back channels are read and
   searched (`channel_read` pages back with `before`); raising it makes the next start read the older part. A reply
   written inside the window under a thread started before it is not found by the history read (Slack lists threads by

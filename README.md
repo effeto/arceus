@@ -48,7 +48,7 @@ Not there yet: the agent pushing its own branch (Bulava's server profile refuses
 
 | Path | What |
 |---|---|
-| [`runner/`](runner) | the runner: `arceus-runner check | doctor | probe-bulava | cleanup | rebind | qa | arch | secops | console | assistant | slack-test | run`, tests in `runner/tests` |
+| [`runner/`](runner) | the runner: `arceus-runner` with `check`, `doctor`, `probe-bulava`, `cleanup`, `rebind`, `qa`, `arch`, `secops`, `console`, `assistant`, `slack-test` and `run`; tests in `runner/tests` |
 | [`assistant/`](assistant) | the project's assistant in Slack and the web chat ([docs/assistant.md](docs/assistant.md)), tests in `assistant/tests` |
 | [`setup/`](setup) | `setup.sh`, `setup.conf.example` and checks; **[setup/README.md](setup/README.md) is the operator's guide** |
 | [`docs/`](docs) | how the parts work: the [task lifecycle](docs/task-lifecycle.md), [reviews](docs/reviews.md), [testing the platform](docs/qa.md), [architecture reviews](docs/architect.md), [advisory triage](docs/secops.md), [cleanup](docs/cleanup.md), the [security screen](docs/security.md), [what the agent is told](docs/agent-instructions.md), [trackers, code hosts and advisory registers](docs/integrations.md) |
@@ -60,12 +60,13 @@ Not there yet: the agent pushing its own branch (Bulava's server profile refuses
 Running the tests locally:
 
 ```bash
-cd runner && uv venv && uv pip install -e '.[test,console]' && .venv/bin/pytest -q -n auto
-cd assistant && uv venv && uv pip install -e ../runner -e '.[test]' && .venv/bin/python -m pytest -q -n auto
-ARCEUS_REAL_ENGINE=/opt/bulava/engine .venv/bin/pytest -q   # in runner/, on a machine with Bulava installed
+# each from the repository's root
+(cd runner && uv venv && uv pip install -e '.[test,console]' && .venv/bin/pytest -q -n auto)
+(cd assistant && uv venv && uv pip install -e ../runner -e '.[test]' && .venv/bin/python -m pytest -q -n auto)
+(cd runner && ARCEUS_REAL_ENGINE=/opt/bulava/engine .venv/bin/pytest -q -n 4 tests/test_real_engine.py tests/test_real_gate.py)   # with Bulava installed
 ```
 
-`./verify.sh` from the root runs the runner's tests, the assistant's tests and the setup script's tests; no model is called. `./verify.sh --offline` leaves out the steps that need the network: building the console image (its base image and PyPI), the console proxy test, and installing the pinned engine commit from GitHub; GitHub Actions runs it on every pull request and every push to `main`, on Python 3.12 and 3.13 ([.github/workflows/tests.yml](.github/workflows/tests.yml)). Tests that need the installed engine, Docker or a real model skip there and say why. The sandbox's scenarios are run by hand (`sandbox/sandbox.sh test`, `sandbox/sandbox.sh live`).
+`./verify.sh` from the root runs the runner's tests, the assistant's tests and the setup script's tests; no model is called. `./verify.sh --offline` leaves out three steps that need the network: building the console image (its base image and PyPI), the console proxy test, and installing the pinned engine commit from GitHub. The build test of the install's own packages (`setup/tests/test-extra-build.sh`) still runs and asks PyPI for setuptools; without PyPI it says so and is skipped. The offline run is what GitHub Actions runs on every pull request and every push to `main`, on Python 3.12 and 3.13 ([.github/workflows/tests.yml](.github/workflows/tests.yml)). Tests that need the installed engine, Docker or a real model skip there and say why. The sandbox's scenarios are run by hand (`sandbox/sandbox.sh test`, `sandbox/sandbox.sh live`).
 
 ## Licence
 
