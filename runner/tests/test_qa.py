@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 import urllib.error
 import urllib.request
@@ -1646,15 +1645,18 @@ class _Page(HTMLParser):
 
 
 def _with_filters(body: str, **checked: str) -> Styled:
-    """The report page with the given radios checked (by name: qa_show="ok"), the others not, and its stylesheet
-    applied."""
-    def radio(m):
-        name, rid = m["name"], m["id"]
-        on = rid == f"{name}-{checked.get(name.replace('-', '_'), 'all')}"
-        return f'<input type="radio" class="qa-radio" name="{name}" id="{rid}"{" checked" if on else ""}>'
-    page = re.sub(r'<input type="radio" class="qa-radio" name="(?P<name>[\w-]+)" id="(?P<id>[\w-]+)"(?: checked)?>',
-                  radio, body)
-    return Styled(page, qa_report.STYLE)
+    """The report page with the given filters checked (by the radios' name: qa_show="ok"; "all" otherwise), the other
+    radios of each name not, and its stylesheet applied."""
+    def check(tree):
+        for radio in tree.iter("input"):
+            name = radio.get("name") or ""
+            if radio.get("type") != "radio" or not name.startswith("qa-"):
+                continue
+            if radio.get("id") == f"{name}-{checked.get(name.replace('-', '_'), 'all')}":
+                radio.set("checked", "")
+            else:
+                radio.attrib.pop("checked", None)
+    return Styled(body, qa_report.STYLE, prepare=check)
 
 
 def test_each_filter_shows_exactly_its_items_and_lights_its_own_label():
@@ -1669,6 +1671,8 @@ def test_each_filter_shows_exactly_its_items_and_lights_its_own_label():
     page = _Page(body)
     assert {f"qa-type-{k}" for k in qa_report.TYPES} <= set(page.inputs)  # every type has a filter here
     rest = _with_filters(body, qa_show="none", qa_type="none")  # no filter checked: what a label looks like unlit
+    for radio in page.inputs:  # every filter on the page has its one label to press
+        assert len(rest.all(f'label[for="{radio}"]')) == 1, radio
     unlit = {lb.etree_element.get("for"): rest.value(lb, "color", inherited=True) for lb in rest.all(".qa-filter label")}
     for kind in [r.removeprefix("qa-show-") for r in page.inputs if r.startswith("qa-show-")]:
         p = _with_filters(body, qa_show=kind)

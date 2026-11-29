@@ -147,11 +147,15 @@ class Styled:
     last. Every @media block counts (a page as wide as all of them allow); custom properties (--x) are not
     properties."""
 
-    def __init__(self, html: str, css: str):
+    def __init__(self, html: str, css: str, prepare=None):
+        """`prepare(tree)` may change the parsed page (an ElementTree root) before the stylesheet is applied."""
         import cssselect2
         import html5lib
         import tinycss2
-        self.root = cssselect2.ElementWrapper.from_html_root(html5lib.parse(html, namespaceHTMLElements=False))
+        tree = html5lib.parse(html, namespaceHTMLElements=False)
+        if prepare:
+            prepare(tree)
+        self.root = cssselect2.ElementWrapper.from_html_root(tree)
         matcher = cssselect2.Matcher()
 
         def add(rules):
