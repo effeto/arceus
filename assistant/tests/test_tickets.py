@@ -60,7 +60,9 @@ class FakeYouTrack:
             return httpx.Response(200, json=i["comments"][skip:skip + top])
         if p.endswith("/activitiesPage"):
             i = next(i for i in self.issues if p == f"/api/issues/{i['id']}/activitiesPage")
-            return httpx.Response(200, json={"activities": i["history"], "hasAfter": False})
+            # YouTrack gives each activity its id when asked for it, as the assistant asks.
+            return httpx.Response(200, json={"activities": [{"id": f"a-{n}", **a} for n, a in enumerate(i["history"])],
+                                             "hasAfter": False})
         if p == "/api/issues" and request.method == "GET" and '"fa-' in params.get("query", ""):
             mark = params["query"].split('"')[1]
             return httpx.Response(200, json=[i for i in self.issues if mark in i["description"]])
