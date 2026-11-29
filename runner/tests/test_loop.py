@@ -296,37 +296,31 @@ def test_run_reports_to_the_slack_webhook_and_keeps_its_url_out_of_the_log(cfg, 
 
 
 def test_the_credentials_file_is_never_readable_by_others_even_while_it_is_written(tmp_path, monkeypatch):
-    """The mode of the file the token is written to, at the moment the token is in it, whichever way it is written
-    (Path.write_text, or a descriptor opened by hand), under the usual umask 022."""
+    """The mode of every file opened for writing under the home, read right after it is opened and before anything
+    is written to it, whichever way it is opened (Path.open, as Path.write_text does, or os.open), under umask 022."""
     import os
     from pathlib import Path
     seen = []
-    write_text, fdopen = Path.write_text, os.fdopen
+    path_open, os_open = Path.open, os.open
 
-    def text_written(self, data, *a, **kw):
-        n = write_text(self, data, *a, **kw)
-        if "tok" in data:
-            seen.append(self.stat().st_mode & 0o777)
-        return n
-
-    def opened(fd, *a, **kw):
-        f = fdopen(fd, *a, **kw)
-        real_write = f.write
-
-        def write(data):
-            n = real_write(data)
-            if "tok" in data:
-                f.flush()
-                seen.append(os.fstat(fd).st_mode & 0o777)
-            return n
-        f.write = write
+    def opened_path(self, mode="r", *a, **kw):
+        f = path_open(self, mode, *a, **kw)
+        if "w" in mode and self.is_relative_to(tmp_path):
+            seen.append((self.name, os.fstat(f.fileno()).st_mode & 0o777))
         return f
-    monkeypatch.setattr(Path, "write_text", text_written)
-    monkeypatch.setattr(os, "fdopen", opened)
+
+    def opened_fd(path, flags, *a, **kw):
+        fd = os_open(path, flags, *a, **kw)
+        if flags & os.O_WRONLY and Path(path).is_relative_to(tmp_path):
+            seen.append((Path(path).name, os.fstat(fd).st_mode & 0o777))
+        return fd
+    monkeypatch.setattr(Path, "open", opened_path)
+    monkeypatch.setattr(os, "open", opened_fd)
     old = os.umask(0o022)
     try:
         from arceus_runner.gitops import write_git_credentials
         assert write_git_credentials("https://gitlab.example.com", "bot", "tok", home=tmp_path)
     finally:
         os.umask(old)
-    assert seen == [0o600] and (tmp_path / ".git-credentials").stat().st_mode & 0o777 == 0o600
+    assert seen == [(".git-credentials.tmp", 0o600)], seen
+    assert (tmp_path / ".git-credentials").stat().st_mode & 0o777 == 0o600
