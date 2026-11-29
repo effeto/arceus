@@ -56,6 +56,8 @@ tracker:
   assignee_field: Assignee             # set to the bot on take; null: leave alone
 
 # Repositories, MRs and CI. `type`: gitlab.
+# Common to all code hosts: token_env, bot_user, git_author, exclude_repos, branch_prefix, mr_label, approver;
+# the rest are per type.
 code_host:
   type: gitlab
   # token_env: GITLAB_TOKEN            # the variable in secrets.env with its token (each type has a default)
@@ -338,8 +340,9 @@ assistant:
   #   internal_channels: []               # ours, also when Slack will not say whether it is shared
   #   listen_channels: []                 # read like project channels, never spoken in
   #   partner_channels: []                # shared with another company on purpose: read and answered there
-  #   creator_channels: []                # with creator_domain: members with an e-mail of that domain may
-  #   creator_domain: ""                  #   have tickets made, as well as ticket_creators
+  #   creator_channels: []                # with creator_domain: tickets for ticket_creators and the members of these
+  #   creator_domain: ""                  #   channels with an e-mail of this domain, as Slack last listed them;
+  #                                       #   nobody while both lists are empty
   #   history_days: 120                   # how far back channels are read
 
 paths:
