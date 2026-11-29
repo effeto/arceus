@@ -523,7 +523,7 @@ def test_a_decision_on_the_page_is_kept_and_told_to_the_next_review(w, codex):
 
 
 def test_a_reason_the_screen_does_not_clear_never_reaches_the_next_review(w, codex):
-    from arceus_runner.screening import ScreenUnavailable, Verdict
+    from arceus_runner.screening import Verdict
     push(w, "acme-platform", {"billing/pay.py": CODE})
     queue(w)
     report(w)

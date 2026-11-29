@@ -2427,7 +2427,7 @@ def test_a_merge_request_people_wrote_is_reviewed_and_approved(w):
     assert w.gl.mr(5)["approved_by"] == ["acme-review-bot"]
     assert review_notes(w, 5)[0].startswith("**Code review: ready to merge.**")
     [result] = ticket_comments(w, db_id)
-    assert f"acme-platform: ready to merge, approved" in result and url in result
+    assert "acme-platform: ready to merge, approved" in result and url in result
     assert f"Not reviewed:\n- {GITHUB_PR}: it is not a merge request of the GitLab group clients/acme." in result
     assert f"- {ELSEWHERE}: it is not a merge request" in result
     # Nothing goes to an author, and the workspace is back where it was.

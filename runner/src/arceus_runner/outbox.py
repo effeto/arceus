@@ -109,12 +109,6 @@ class Outbox:
                                 " WHERE status = 'pending' AND kind = ?", (at, why, kind))
         return cur.rowcount
 
-    def drop_pending_but(self, kind: str, keep: str, at: float, why: str) -> int:
-        """Like drop_pending, sparing the messages whose key matches the GLOB `keep`."""
-        cur = self.conn.execute("UPDATE slack_outbox SET status = 'dropped', done_at = ?, last_error = ?"
-                                " WHERE status = 'pending' AND kind = ? AND key NOT GLOB ?", (at, why, kind, keep))
-        return cur.rowcount
-
 
 # -- the sender thread ----------------------------------------------------------------------------------------------
 

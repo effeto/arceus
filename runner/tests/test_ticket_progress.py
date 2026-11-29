@@ -248,21 +248,6 @@ def test_opp_346_a_continue_writes_progress_where_people_read(w):
     assert len([x for x in w.bot_comments() if "**Progress**" in x]) == 1
 
 
-def test_an_older_runners_entry_moves_to_the_current_attempt(w):
-    """An entry kept before the section followed attempts (no attempt_started) is moved on at the first look."""
-    resumed(w)
-    tp = w.runner.ticket_progress
-    entry = tp.followed["ACME-1"]
-    claimed = json.loads(w.store.action("ACME-1:comment:claim")[1])[0]
-    w.yt.comments["2-1"] = [dict(c, text=c["text"] + "\n\n---\n**Progress** · old") if c["id"] == claimed else c
-                            for c in w.yt.comments["2-1"]]
-    tp.followed["ACME-1"] = {"comment": claimed, "base": "The agent has taken this ticket", "steps": [],
-                             "since": entry["since"], "state": "dispatched"}
-    later(w, 1)
-    assert tp.followed["ACME-1"]["comment"] == again(w)["id"]
-    assert "**Progress**" not in claim(w)["text"] and "**Progress**" in again(w)["text"]
-
-
 def test_a_continue_says_which_attempt(w):
     resumed(w)
     tp = w.runner.ticket_progress

@@ -826,8 +826,8 @@ class ReviewAgent(ReviewTexts, MergeWatch):
         task = self.store.task(row.task_id)
         result = json.loads(row.result) if row.result else None
         if result is None or result.get("rules") != RULES:
-            # Decided by an older runner (a publication cut off by the upgrade): decided again by today's rules before
-            # anything is approved or posted.
+            # Decided by other rules (a publication cut off by a change of RULES): decided again by today's rules
+            # before anything is approved or posted.
             result = self._decide(row, task)
             if result is None:
                 return  # CI is still running on the reviewed commit: decided on a later tick

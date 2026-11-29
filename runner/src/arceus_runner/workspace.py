@@ -60,8 +60,8 @@ class Workspace:
         return usable_repos(self.cfg, self.host.repos())
 
     def names(self, task: Task) -> list[str]:
-        """The task's repositories, by path below the group (the starting one first for older tasks)."""
-        return [n for n in [task.repo, *json.loads(task.extra_repos or "[]")] if n]
+        """The task's repositories, by path below the group."""
+        return [n for n in json.loads(task.extra_repos or "[]") if n]
 
     def task_repos(self, task: Task, repos: list[Repo]) -> list[Repo]:
         """The task's repositories as they were when it was taken."""
@@ -83,16 +83,14 @@ class Workspace:
         self.events.emit("workspace_preparing", task_id=task.task_id, repos=len(mine))
         for repo in mine:
             self.ensure_repo(repo, self.cfg.paths.workspace / repo.relative_path)
-        extras = [r for r in mine if r.relative_path != task.repo]
-        dirty = [r.relative_path for r in extras
+        dirty = [r.relative_path for r in mine
                  if not self.git.is_clean(self.cfg.paths.workspace / r.relative_path)]
         if dirty:
             return f"{START_REFUSED[77]}: {', '.join(dirty)}"
-        for repo in extras:
+        for repo in mine:
             self.git.start_branch(self.cfg.paths.workspace / repo.relative_path, task.branch,
                                   f"origin/{repo.default_branch or 'main'}")
-        if not task.repo:
-            self.prepare_home(repos, notes)
+        self.prepare_home(repos, notes)
         self.write_extra_dirs(task)
         self.events.emit("workspace_ready", task_id=task.task_id, repos=len(mine),
                          seconds=round((self.now() - started).total_seconds(), 1))
@@ -206,7 +204,7 @@ class Workspace:
         if self.waits(task):
             return False
         home = self.cfg.paths.workspace
-        home_moves = (not task.repo and (home / ".git").exists() and self.git.branch_exists(home, task.branch)
+        home_moves = ((home / ".git").exists() and self.git.branch_exists(home, task.branch)
                       and self.git.current_branch(home) != task.branch)
         repos = []  # (name, path, has to change branch)
         for name in self.names(task):

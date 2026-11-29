@@ -42,7 +42,6 @@ RUN_STATE_WORDS = {"pending": "Queued", "preparing": "Preparing the workspace", 
 WINDOW_WORDS = {"5h": "5-hour", "7d": "7-day"}
 PROVIDER_WORDS = {"claude": "Claude", "codex": "Codex"}
 # The question as the runner kept it before it kept it whole (texts.short_text): cut at 1500 with an ellipsis.
-OLD_QUESTION_CUT = 1500
 
 
 def observed_stale_after(cfg: Config) -> float:
@@ -276,15 +275,13 @@ def question(task) -> dict | None:
     try:
         q = json.loads(task.question)
     except ValueError:
-        return {"text": "", "options": [], "blocked": False, "no_change": False, "cut": False, "unreadable": True}
+        return {"text": "", "options": [], "blocked": False, "no_change": False, "unreadable": True}
     if not isinstance(q, dict) or q.get("id") != task.question_id:
         return None
     text = q.get("text") if isinstance(q.get("text"), str) else ""
     options = [o for o in q.get("options") or [] if isinstance(o, str)] if isinstance(q.get("options"), list) else []
     return {"text": text, "options": options, "blocked": bool(q.get("blocked")), "no_change": bool(q.get("no_change")),
-            "unreadable": False,
-            # Kept before questions were kept whole: the ticket has the rest.
-            "cut": len(text) == OLD_QUESTION_CUT + 1 and text.endswith("…")}
+            "unreadable": False}
 
 
 def duration(seconds: float) -> str:

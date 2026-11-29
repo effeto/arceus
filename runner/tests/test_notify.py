@@ -451,7 +451,7 @@ def test_a_test_run_of_the_platform_is_told_when_it_starts_and_ends_with_its_sum
         {"summary": "Checked sign-in and checkout. <!channel> Checkout with a discount code fails.",
          "findings": [{}, {}]}))
     b.events.emit("qa_published", task_id=run.id, run=run.n, outcome="found", findings=2,
-                  url="http://localhost:3300/1/")
+                  url="http://localhost:3300/1/", tunnel=True)
     [result] = b.flush()
     assert result.startswith("🐞 Platform test found 2 problems: run 1 (Main).")
     assert "&lt;!channel&gt;" in result and "<!channel>" not in result
@@ -527,7 +527,7 @@ def test_an_architecture_review_is_told_with_what_is_new_fixed_and_what_codex_th
          "ledger": {"new": [3], "still": [1], "fixed": [2]},
          "second_opinion": {"status": "done", "verdicts": {"1": {"verdict": "confirmed"},
                                                            "2": {"verdict": "rejected"}}}}))
-    b.events.emit("arch_published", task_id=run.id, run=run.n, outcome="found", findings=2, url="http://localhost:3301/1/")
+    b.events.emit("arch_published", task_id=run.id, run=run.n, outcome="found", findings=2, url="http://localhost:3301/1/", tunnel=True)
     [told] = b.flush()
     assert told.startswith("🏛 Architecture review: 2 findings: run 1 (1 new, 1 still open, 1 fixed).")
     assert "Second check: confirmed 1 of 2." in told and "Billing grew a retry of its own." in told
@@ -563,7 +563,7 @@ def triage_run(b: Bench) -> None:
     b.store.update_run(run.id, state="done", outcome="attention", result=json.dumps(
         {"summary": "The platform image ships an affected acme-imagelib.", "verdicts": verdicts,
          "sending": {"sent": 2, "known": 1, "refused": 1, "sending": 0, "unsent": 0, "why": None}}))
-    b.events.emit("secops_published", task_id=run.id, run=run.n, outcome="attention", url="http://localhost:3302/1/")
+    b.events.emit("secops_published", task_id=run.id, run=run.n, outcome="attention", url="http://localhost:3302/1/", tunnel=True)
 
 
 def test_a_triage_run_tells_the_channel_nothing_while_its_slack_is_off(b):
@@ -812,28 +812,6 @@ def test_an_idle_notice_held_past_the_working_day_is_told_the_next_morning(b):
     b.notifier.tick("idle")
     out = [x for x in out + b.flush() if "💤" in x]
     assert len(out) == 1 and "What the agent can take" in out[0]
-
-
-def test_idle_notices_an_older_runner_queued_are_not_posted(b):
-    b.notifier.tick("idle")
-    b.clock.advance(minutes=16)
-    live = {"meta": "idle_since", "value": b.notifier.outbox.meta("idle_since"), "hours": True}
-    since = float(live["value"])
-    with b.store.transaction():  # what the old runner left in runner.db: its first 💤 and a repeat, unsent
-        b.notifier.put(f"idle:{since:.0f}", "idle", notify.ROUTINE, "💤 Nothing to take: the queue is empty.",
-                       live_while=live)
-        b.notifier.put(f"idle:{since:.0f}:1", "idle", notify.ROUTINE, "💤 Still idle, 2 h now", live_while=live)
-        b.notifier.put("started:1", "runner_started", notify.RUNNER, "🟢 Arceus runner started (live mode).")
-        b.notifier.outbox.set_meta("idle_told", str(since))
-    b.notifier = b.new_notifier()  # the new runner starts on the same runner.db
-    b.notifier.tick("idle")
-    out = b.flush()
-    assert [x for x in out if "Still idle" in x or "runner started" in x] == []
-    [idle] = [x for x in out if "💤" in x]  # the spell told once, the new way
-    assert "What the agent can take" in idle
-    b.clock.advance(hours=3)
-    b.notifier.tick("idle")
-    assert b.flush() == []
 
 
 def test_a_waiting_idle_notice_is_not_posted_once_work_came(b):

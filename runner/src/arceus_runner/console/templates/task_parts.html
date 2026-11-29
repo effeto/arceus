@@ -16,7 +16,6 @@
   <p>The question's record cannot be read here. The ticket has it.</p>
   {% else %}
   <div class="question-text">{{ q.text }}</div>
-  {% if q.cut %}<p class="note">The runner kept only the start of this question (it was asked before questions were kept whole). The ticket has all of it.</p>{% endif %}
   {% if q.options %}
   <ol class="options">{% for o in q.options %}<li>{{ o }}</li>{% endfor %}</ol>
   {% endif %}

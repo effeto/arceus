@@ -177,7 +177,7 @@ class Publisher:
         for r in repos:
             path = Path(r.get("path") or "").resolve()
             name = r.get("path")
-            if path == workspace and not task.repo:
+            if path == workspace:
                 # The home is the runner's, never published: whatever was committed there stays local.
                 if (r.get("reviewed_sha") or "") != (r.get("base_sha") or ""):
                     self.events.emit("home_commits_not_published", task_id=task.task_id,

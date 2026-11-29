@@ -53,8 +53,6 @@ STARTS = ("[arceus:claim]", "[arceus:continue:")
 HEAD = "**Progress**"
 SEPARATOR = "\n\n---\n" + HEAD
 FORGET_AFTER = 30 * 86400
-# What an older runner kept in a followed entry: the history, now task_history's.
-HISTORY_FIELDS = ("since", "continues", "steps", "attempt", "step", "state", "recent", "calls")
 
 
 def _now_words(task: Task, step: tuple[str, str] | None, working: bool = False) -> str:
@@ -124,28 +122,6 @@ class TicketProgress:
         saved = self.store.state(STATE_KEY)
         if saved and isinstance(saved[0], dict):
             self.followed = saved[0]
-        self._take_over_histories()
-
-    def _take_over_histories(self) -> None:
-        """An older runner kept each attempt's story inside the comment's entry: it moves to task_history once."""
-        moved = False
-        for task_id, entry in self.followed.items():
-            if not isinstance(entry, dict) or not any(k in entry for k in ("steps", "recent")):
-                continue
-            if self.history.get(task_id) is None and not entry.get("gone"):
-                h = {k: entry[k] for k in HISTORY_FIELDS if k in entry}
-                h["continues"] = int(h.get("continues") or self.store.count_actions(f"{task_id}:comment:continue:"))
-                h["recent"] = [[t, tool, task_history.action_text(self.events.redact(str(target)))]
-                               for t, tool, target in h.get("recent") or []]
-                h["closed"] = bool(entry.get("closed"))
-                self.history.put(task_id, h)
-            entry["written_state"] = entry.get("state")
-            for k in (*HISTORY_FIELDS, "calls_seen", "calls_attempt"):
-                if k not in ("continues", "since"):
-                    entry.pop(k, None)
-            moved = True
-        if moved:
-            self._save()
 
     @property
     def enabled(self) -> bool:

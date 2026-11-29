@@ -139,8 +139,8 @@ def started_how(r: dict) -> str:
 
 
 def report_line(r: dict) -> str:
-    """The report's link in a run's closing notice. An event written before it said how (`tunnel`) was on localhost."""
-    return f"Report{' (through the SSH tunnel)' if r.get('tunnel', True) else ''}: {r.get('url')}"
+    """The report's link in a run's closing notice, and whether it is reached through the SSH tunnel."""
+    return f"Report{' (through the SSH tunnel)' if r.get('tunnel') else ''}: {r.get('url')}"
 
 
 def ago(seconds: float) -> str:
@@ -193,14 +193,11 @@ class Notifier:
                     self.outbox.set_told_state(t.task_id, self.sig(t))
                 self.outbox.set_meta("seeded", self.now().isoformat())
         with self.store.transaction():
-            # Before the sender starts: what an older runner queued and this one no longer tells does not go out now.
+            # Before the sender starts: starts and stops queued while they were told do not go out once they are not.
             at = self.now().timestamp()
             if not self.n.runner_lifecycle:
                 for kind in ("runner_started", "runner_stopped"):
                     self.outbox.drop_pending(kind, at, "starts and stops are not told")
-            if self.outbox.drop_pending_but("idle", "idle_offer:*", at, "an older runner's idle notice"):
-                # Its 💤 had no commands, or was a repeat: this spell is told once more, the new way.
-                self.outbox.drop_meta("idle_told")
         events.listen(self.on_event)
 
     # -- putting a message in the outbox --
@@ -583,7 +580,7 @@ class Notifier:
     def question(self, t: Task, line: str, who: str) -> str:
         q = json.loads(t.question or "{}")
         if q.get("id") != t.question_id:
-            q = {}  # an earlier question's words (or a task from before they were kept): the ticket has them
+            q = {}  # an earlier question's words: the ticket has them
         head = "is blocked and needs a decision" if q.get("blocked") else "needs an answer"
         if q.get("no_change"):
             head = "found nothing to change and needs your decision"

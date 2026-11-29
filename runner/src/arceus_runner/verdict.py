@@ -162,12 +162,9 @@ def _load_verdict(path: Path, labels: set[str], max_suggestions: int) -> tuple[d
 
 
 def _in_change(f: dict, mr: dict, near: int = 3) -> bool:
-    """Whether a finding points at a line the change adds or changes (or a few lines from it), in a file it touches.
-    A review read before the changed lines were kept is judged by the file alone."""
+    """Whether a finding points at a line the change adds or changes (or a few lines from it), in a file it touches."""
     if f["file"] not in mr["files"]:
         return False
-    if "lines" not in mr:
-        return True
     return f["line"] is not None and any(a - near <= f["line"] <= b + near for a, b in mr["lines"].get(f["file"], []))
 
 

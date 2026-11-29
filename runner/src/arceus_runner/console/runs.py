@@ -185,7 +185,7 @@ def _epoch(value: str | None) -> float | None:
 def clock(run: AgentRun, now: float) -> dict:
     """A run's time as the runner keeps it: how long it waited and has been going (or took), and the times it was
     given when it was prepared (`test_until`, `deadline`), with what is left of each. Nothing is worked out from
-    config.yaml: a run prepared before runs kept their times shows none."""
+    config.yaml: a run not prepared yet shows none."""
     created, started, finished = _epoch(run.created_at), _epoch(run.started_at), _epoch(run.finished_at)
     until, deadline = _epoch(run.test_until), _epoch(run.deadline)
     end = finished if run.state == "done" and finished else now

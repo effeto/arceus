@@ -132,12 +132,6 @@ def test_the_agents_no_change_conclusion_shows_how_to_accept_it_and_no_deadline(
     assert "no deadline" in text and "the task fails" not in text and "over" not in text.split("Time to answer")[1][:40]
 
 
-def test_a_question_from_before_it_was_kept_whole_says_the_ticket_has_the_rest(w):
-    task(w.store, "ACME-7", "needs_input", question_id="q-1", question_at_ms=int(time.time() * 1000),
-         question=json.dumps({"id": "q-1", "text": "x" * 1500 + "…", "options": []}))
-    assert "The ticket has all of it." in page(w, "/tasks/ACME-7/")
-
-
 def test_an_earlier_questions_words_are_never_shown_as_the_current_one(w):
     task(w.store, "ACME-7", "needs_input", question_id="q-2", question_at_ms=int(time.time() * 1000),
          question=json.dumps({"id": "q-1", "text": "THE OLD QUESTION", "options": []}))

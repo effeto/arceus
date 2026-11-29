@@ -248,11 +248,6 @@ class TaskHistory:
             self.kept[task_id] = found
         return self.kept[task_id]
 
-    def put(self, task_id: str, h: dict) -> None:
-        """Keep a history as given (an older runner's, taken over once)."""
-        self.kept[task_id] = h
-        self._save(task_id)
-
     def _save(self, task_id: str) -> None:
         h = self.kept[task_id]
         text = json.dumps(h, ensure_ascii=False, sort_keys=True, default=str)

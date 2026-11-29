@@ -528,7 +528,7 @@ def test_the_agent_is_told_to_read_large_pdfs_by_pages(tmp_path):
     assert "a few pages at a time (Read's `pages`" in large
 
 
-def test_a_pdf_over_the_old_limit_is_now_given(w):
+def test_a_large_pdf_is_given_to_the_agent(w):
     db_id = queue(w)
     w.yt.attach(db_id, "j.doe", "spec.pdf", PDF + b"\0" * (14 * 1024 * 1024))
     w.tick()

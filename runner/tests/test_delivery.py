@@ -19,7 +19,7 @@ from arceus_runner.texts import PROJECT_NOTES_LIMIT, ProjectNotesError, project_
 from arceus_runner.gitops import Git
 from arceus_runner.progress import task_key
 
-from .conftest import GL_TOKEN, YT_TOKEN, machine_free, org_words, read_events
+from .conftest import GL_TOKEN, YT_TOKEN, machine_free, org_words
 from .harness import NOW, World, git, take
 
 def test_tracker_refusing_in_progress_is_told_on_the_ticket_and_the_task_waits(w):
@@ -1745,21 +1745,6 @@ def test_uncommitted_work_on_the_tasks_own_branch_does_not_hold_its_follow_up(w)
     assert (w.repo / "wip.txt").exists()
 
 
-def test_a_check_failure_from_an_older_engine_still_fails_the_task(w):
-    """A task started on 1.19.1 can still end with its gate's "independent check failed". That path is
-    gone from the runner: it reads as a stop of the review, never as a pass, and nothing is published."""
-    take(w)
-    w.agent_commits()
-    w.settle("ACME-1", "failed", review="failed", state_reason="needs-user")
-    w.set_engine(lambda s: s["tasks"]["ACME-1"]["receipt"].update(
-        review_why="independent check failed (security) and SUPERVISOR_CLAUDE_CHECKS_REQUIRED=1"))
-    w.tick()
-    task = w.store.task("ACME-1")
-    assert task.state == "failed" and task.reason == GATE_STOPPED
-    assert w.remote_branch("agent/ACME-1-fix-login-page") is None and w.gl.mrs == []
-    assert not [e for e in read_events(w.cfg.paths.events) if e["event"] == "required_check_missed"]
-
-
 TEAM_BLOCKED = """
 ## 2026-11-16 17:52:03 — session s-1 — BLOCKED
 STATE: BLOCKED
@@ -2174,27 +2159,6 @@ def test_a_model_or_engine_label_at_a_line_start_goes_and_the_same_word_in_the_t
     assert unattributed("- Codex: a\n- **Claude Code:** b\n1. [Bulava]: c\nClaude: d") == "- a\n- b\n1. c\nd"
     assert unattributed("Ran `codex exec`: fine\nuse the Codex API: it works") == \
         "Ran `codex exec`: fine\nuse the Codex API: it works"
-
-
-def test_a_failure_recorded_by_an_earlier_version_is_posted_once_with_its_own_key(w):
-    """An upgrade while a failure comment waits: the old intent (hashed from its old words) is finished as it
-    was written, the new code does not post the same failure again under a new key, and a failure the new
-    code records is numbered, not named by its words."""
-    take(w)
-    old = "failed:0123456789"
-    body = "The agent could not take this ticket to a merge request: Codex did not accept the work."
-    with w.store.transaction():
-        w.store.update_task("ACME-1", state="failed", reason="Codex did not accept the work")
-        w.store.action_intent(f"ACME-1:comment:{old}", "ACME-1", "comment", json.dumps({"kind": old, "text": body}))
-    w.tick()
-    w.tick()
-    posted = [t for t in w.bot_comments() if "could not take this ticket" in t]
-    assert posted == [f"{body}\n\n[arceus:{old}]"]
-    w.runner.delivery.fail(w.store.task("ACME-1"), "a later failure")
-    w.tick()
-    numbered = [t for t in w.bot_comments() if "[arceus:failed:n" in t]
-    assert len(numbered) == 1 and numbered[0].endswith("[arceus:failed:n2]")   # numbered after the old one
-    assert len([t for t in w.bot_comments() if "could not take this ticket" in t]) == 2
 
 
 # -- the agent's words reach the ticket whole ------------------------------------------------------

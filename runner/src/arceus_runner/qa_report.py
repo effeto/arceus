@@ -296,7 +296,7 @@ def _check(check: dict) -> str:
     could not be done or was skipped says whether any of it was tried.
     """
     result = check["result"]
-    listed = check.get("cases")  # None: the tester did not list them (and reports from before cases)
+    listed = check.get("cases")  # None: the tester did not list them
     cases = listed or []
     tally = ""
     if cases:
@@ -376,7 +376,7 @@ def _board(tested: list[dict], findings: list[dict]) -> str:
 
 def type_of(finding: dict) -> str:
     """
-    A finding's type; one from before types, or of a type not known, is TYPE_OTHER.
+    A finding's type; one without a type, or of a type not known, is TYPE_OTHER.
     """
     return finding.get("type") if finding.get("type") in TYPES else TYPE_OTHER
 

@@ -54,7 +54,7 @@ from arceus_runner.replies import unattributed
 from arceus_runner.screening import MAX_CHARS, POLICY_VERSION, ScreenUnavailable, digest, mechanical_notes, trusted
 from arceus_runner.workspace import AgentContext
 from arceus_runner.times import parse_time
-from arceus_runner.run_lifecycle import STEP_ERRORS, changed, past, step_each, write_atomic
+from arceus_runner.run_lifecycle import STEP_ERRORS, changed, step_each, write_atomic
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 SLOT_GRACE = timedelta(hours=1)   # a scheduled time is queued within this long after it, never later
@@ -750,17 +750,12 @@ class WorkspaceRun:
         os.replace(tmp, link)
 
     def _overdue(self, run: AgentRun) -> bool:
-        """Past the time the run was given when it was prepared. A run prepared before runs kept their deadline
-        counts its timeout from its start."""
-        if run.deadline:
-            return self.d.now() > parse_time(run.deadline)
-        return past(self.d.now(), run.started_at, self.c.timeout)
+        """Past the time the run was given when it was prepared (a run not prepared yet has none)."""
+        return bool(run.deadline) and self.d.now() > parse_time(run.deadline)
 
     def _given(self, run: AgentRun) -> timedelta:
         """How long the run was given."""
-        if run.deadline and run.started_at:
-            return parse_time(run.deadline) - parse_time(run.started_at)
-        return self.c.timeout
+        return parse_time(run.deadline) - parse_time(run.started_at)
 
     # -- following one ------------------------------------------------------------------------------
 
@@ -777,10 +772,7 @@ class WorkspaceRun:
         # the same of a task it has no record of and of one whose record it cannot read: then the
         # worker's session, kept before the dispatch, says whether one runs.
         snap = json.loads(run.snapshot or "{}")
-        if snap.get("stopping"):
-            # A stop begun (an older runner's refused dispatch left it so): seen through, never a dispatch.
-            self.store.update_run(run.id, state="running")
-        elif self.d.engine.show(run.id) is not None:
+        if self.d.engine.show(run.id) is not None:
             self.store.update_run(run.id, state="running")
         elif snap.get("asked") and snap.get("session") and self.d.engine.session_alive(snap["session"]) \
                 and self._ours(run, snap["session"]):
@@ -914,7 +906,7 @@ class WorkspaceRun:
 
     def _session(self, run: AgentRun) -> str:
         """The run's worker's tmux session: as kept before it was dispatched, else as the engine names its folder's
-        (a run in the shared workspace, or one dispatched by an older runner)."""
+        (a run in the shared workspace)."""
         kept = json.loads(run.snapshot or "{}").get("session")
         if kept:
             return kept
@@ -994,13 +986,12 @@ class WorkspaceRun:
             return ""
 
     def _changed(self, run: AgentRun, name: str, digest: str) -> bool:
-        """Whether a part differs from how its review saw it. A digest kept before `_review_digest` took its present
-        form is the whole file's, and is matched as such."""
+        """Whether a part differs from how its review saw it."""
         try:
             data = (self.out_dir(run) / name).read_bytes()
         except OSError:
             return digest != ""
-        return digest not in (self._review_digest(name, data), hashlib.sha256(data).hexdigest())
+        return digest != self._review_digest(name, data)
 
     def _review_digest(self, name: str, data: bytes) -> str:
         """What of a part a later change has to differ in to count as a change after its review: the whole file,

@@ -471,38 +471,6 @@ OLD_RULE = ("- Make code changes with new commits on the same branch, without re
             "everything. If nothing in this round needs a code change, change nothing and say why in your result.")
 
 
-def test_a_signal_stored_by_an_earlier_runner_goes_out_with_the_rebase_instructions(w):
-    published(w)
-    w.gl.mrs[0].update(detailed_merge_status="conflict", sha="abc")
-    w.store.add_signal("conflict-old", "ACME-1", "conflict", "gitlab", OLD_CONFLICT, NOW.isoformat(),
-                       repo="acme-platform")
-    w.store.update_mr("ACME-1", "acme-platform", handled_conflict="abc")
-    later(w)
-    [send] = sends(w)
-    text = send["argv"][-1]
-    assert "git rebase origin/main" in text and "git merge" not in text and "No rebase" not in text
-    assert text in w.screen.payloads()
-
-
-def test_a_round_made_by_an_earlier_runner_is_rewritten_and_screened_again(w):
-    published(w)
-    w.store.add_signal("moved-old", "ACME-1", "moved", "gitlab", OLD_MOVED, NOW.isoformat(), repo="acme-platform")
-    old = "\n".join(["Review of the MRs of task ACME-1.", "", "## Conflicts with the target branch",
-                     f"- {OLD_CONFLICT}", "", "## New commits on the branch that you do not have", f"- {OLD_MOVED}",
-                     "", "## What to do", "", OLD_RULE])
-    w.store.make_batch("review-old", "ACME-1", "mr", "acme-agent-bot", old, False, NOW.isoformat(), ["moved-old"])
-    w.screen.calls.clear()
-    w.tick()
-    [send] = sends(w)
-    text = send["argv"][-1]
-    for gone in ("git merge", "No rebase", "--no-rebase", "without rebase or force push"):
-        assert gone not in text
-    assert "git rebase origin/main" in text and "git pull --rebase origin agent/ACME-1-fix-login-page" in text
-    assert "never merge and never push" in text
-    assert w.store.batch("review-old").text == text and w.screen.payloads() == [text]   # screened as sent
-    assert [e["batch"] for e in w.events_named("review_batch_updated")] == ["review-old"]
-
-
 def test_two_mrs_need_both_merged(w):
     take(w)
     theme = w.cfg.paths.workspace / "acme-theme"
@@ -957,45 +925,6 @@ def _pending_reply(w):
     return d, f"ACME-1:reply:{signal.id}"
 
 
-def test_a_reply_journaled_before_pinning_goes_to_its_own_merge_request_after_the_task_drops_it(w):
-    d, key = _pending_reply(w)
-    _journal_as_before_pinning(w, key)
-    w.store.drop_mr("ACME-1", "acme-platform")
-    w.gl.refused_replies.clear()
-    later(w)
-    later(w)
-    assert len(bot_replies(w, d)) == 1
-    assert w.store.action(key)[0] == "done"
-
-
-def test_a_reply_journaled_before_pinning_skips_the_merge_request_that_replaced_its_own(w):
-    d, key = _pending_reply(w)
-    _journal_as_before_pinning(w, key)
-    [old] = w.store.task_mrs("ACME-1")
-    w.gl.mrs.append({**w.gl.mr(1), "iid": 2, "web_url": old.url.rsplit("/", 1)[0] + "/2"})
-    w.store.upsert_mr("ACME-1", old.repo, old.project_id, 2, old.url.rsplit("/", 1)[0] + "/2", old.published_sha)
-    later(w)                                                   # the original thread is still refused here
-    assert json.loads(w.store.action(key)[1])["iid"] == 1     # completed from the signal: the MR it was written for
-    w.gl.refused_replies.clear()
-    later(w)
-    later(w)
-    assert len(bot_replies(w, d)) == 1 and w.store.action(key)[0] == "done"
-    assert not w.gl.discussions.get(2)                         # nothing went to the new merge request
-
-
-def test_a_reply_whose_merge_request_cannot_be_told_waits_and_says_why(w):
-    d, key = _pending_reply(w)
-    _journal_as_before_pinning(w, key)
-    [signal] = w.store.signals_of_kind("ACME-1", "review")
-    w.store.conn.execute("UPDATE signals SET body = ? WHERE id = ?", ("reviewer: Rename it", signal.id))
-    w.store.drop_mr("ACME-1", "acme-platform")
-    w.gl.refused_replies.clear()
-    later(w)
-    later(w)
-    assert len(bot_replies(w, d)) == 0 and w.store.action(key)[0] == "intent"
-    assert any("cannot be told" in e["reason"] for e in w.events_named("reply_waits"))
-
-
 def test_notes_of_one_thread_stay_unanswered_until_its_one_reply_goes_out(w):
     published(w)
     d = w.gl.note(1, "reviewer", "@acme-agent-bot Rename it")
@@ -1006,26 +935,6 @@ def test_notes_of_one_thread_stay_unanswered_until_its_one_reply_goes_out(w):
     fix_and_settle(w)
     assert w.store.task("ACME-1").state == "code_review"
     assert not any(s.replied for s in w.store.signals_of_kind("ACME-1", "review"))
-    w.gl.refused_replies.clear()
-    later(w)
-    later(w)
-    assert len(bot_replies(w, d)) == 1
-    assert all(s.replied for s in w.store.signals_of_kind("ACME-1", "review"))
-
-
-def test_a_thread_note_an_earlier_version_marked_answered_is_unmarked_while_the_reply_waits(w):
-    published(w)
-    d = w.gl.note(1, "reviewer", "@acme-agent-bot Rename it")
-    w.gl.note(1, "reviewer", "@acme-agent-bot and the alias too", discussion=d)
-    w.tick()
-    later(w)
-    w.gl.refused_replies.add(d)
-    fix_and_settle(w)
-    first, second = w.store.signals_of_kind("ACME-1", "review")
-    w.store.mark_replied(second.id)                            # what the version before marked at once
-    later(w)                                                   # the reply is retried and still refused
-    assert not any(s.replied for s in w.store.signals_of_kind("ACME-1", "review"))
-    assert w.store.action(f"ACME-1:reply:{first.id}")[0] == "intent"
     w.gl.refused_replies.clear()
     later(w)
     later(w)

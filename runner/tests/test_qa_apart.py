@@ -1195,19 +1195,6 @@ def test_a_refused_dispatch_whose_first_stop_tmux_could_not_answer_is_never_disp
     assert len(dispatches(w)) == 1 and not co.exists() and refs(w, w.repo) == ""
 
 
-def test_a_stop_left_in_preparing_by_an_older_runner_is_seen_through_never_dispatched(w):
-    w.store.add_run("qa", "command", "ops", scenario=1)
-    w.set_engine(lambda s: s["next_rc"].update({"dispatch": 6}))
-    w.tick()
-    assert w.store.run(RID).state == "preparing"
-    snap = json.loads(w.store.run(RID).snapshot)
-    w.store.update_run(RID, snapshot=json.dumps({**snap, "stopping": {"why": "the engine refused it"}}))
-    w.tick()
-    w.tick()
-    run = w.store.run(RID)
-    assert run.state == "done" and run.reason == "the engine refused it" and len(dispatches(w)) == 1
-
-
 def another_task_in_the_folder(w) -> str:
     """A task of the engine's already at work in the test runs' folder (a run before, its worker still live), with
     a home of its own: a branch, something staged, and its checkout in repos."""

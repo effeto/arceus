@@ -197,8 +197,7 @@ class Delivery(Questions, ResearchRuns, Journal):
 
         # The ticket does not say where the work is, and no repository is "the main one": the session
         # starts in the workspace folder holding all of them, and the agent changes whichever the
-        # ticket needs. MRs follow only real changes. (`repo` is empty for such a task: older tasks
-        # kept the repository they started in there.)
+        # ticket needs. MRs follow only real changes.
         names = sorted(r.relative_path for r in repos)
         base.update(base_branch=HOME_BRANCH)
         task = self.store.create_task(
@@ -449,7 +448,7 @@ class Delivery(Questions, ResearchRuns, Journal):
         reply = self.engine.dispatch(task_id=task.task_id, message_id=f"yt-{task.task_id}", author=task.tag_author,
                                      source=self.tracker.engine_source,
                                      branch=task.branch,
-                                     base=f"origin/{task.base_branch}" if task.repo else HOME_BRANCH,
+                                     base=HOME_BRANCH,
                                      repo=Path(task.repo_path), text=text, clearance=clearance,
                                      extra_dirs=self.workspace.extra_dirs_file(task))
         if reply.accepted:

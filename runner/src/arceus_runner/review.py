@@ -58,8 +58,6 @@ OPEN_THREADS_CHARS = 60000
 MIN_OPEN_THREAD_CHARS = 1500
 OPEN_THREADS_TITLE = "Open discussions on the merge requests"
 _OUR_MARKER = re.compile(r"\s*<!-- arceus:[^>]*-->")
-_LEGACY_SIGNAL = re.compile(r"note-(.+)-(\d+)")                          # _note_signal: project, note
-_MR_NOTE_LINK = re.compile(r"/merge_requests/(\d+)#note_(\d+)$")         # a GitLab note's link: MR, note
 
 
 def conflict_text(repo: str, target: str, default: str = "") -> str:
@@ -88,29 +86,6 @@ _MOVED_TAIL = "Keep every one of their changes, and do not merge. Do not push: t
 _ROUND_RULE = ("- Make code changes with new commits on the same branch and commit everything. Rebase only "
                "as a conflict or a push by people above asks; never merge and never push. If nothing in this "
                "round needs a code change, change nothing and say why in your result.")
-# What earlier versions of the runner wrote into signals and rounds that may still wait in the database to be
-# sent: told to merge, where the runner now has conflicts and people's pushes taken in by rebase.
-_FORMER = [
-    (re.compile(r"The MR in (\S+) conflicts with (\S+)\. Merge the latest \2 into the task branch "
-                r"\(git fetch origin && git merge origin/\2\), resolve the conflicts and commit\. No rebase\."),
-     lambda m: conflict_text(m[1], m[2])),
-    (re.compile(r"Merge them in: git pull --no-rebase origin (\S+), resolve any conflicts and commit\. "
-                r"Do not rewrite other people's commits\."),
-     lambda m: f"{_pull_rebase(m[1])} {_MOVED_TAIL}"),
-    (re.compile(r"- Make code changes with new commits on the same branch, without rebase or force push, and "
-                r"commit everything\. If nothing in this round needs a code change, change nothing and say why "
-                r"in your result\."),
-     lambda m: _ROUND_RULE),
-]
-
-
-def current_instructions(text: str) -> str:
-    """`text` with what an earlier runner told the agent about conflicts replaced by what it tells it now."""
-    for pattern, new in _FORMER:
-        text = pattern.sub(new, text)
-    return text
-
-
 def _closed_id(mr) -> str:
     return f"closed-{key_part(mr.project_id)}-{key_part(mr.iid)}"
 
@@ -524,13 +499,6 @@ class ReviewLoop:
     def _send(self, task: Task, batch) -> None:
         if self.d.workspace.waits(task):
             return  # the batch stays open and goes on a later tick
-        text = current_instructions(batch.text)
-        if text != batch.text:
-            # Made by an earlier runner, which told the agent to merge: it goes with today's instructions, and the
-            # changed text is screened afresh below.
-            self.store.set_batch_text(batch.id, text)
-            self.events.emit("review_batch_updated", task_id=task.task_id, batch=batch.id)
-            batch = self.store.batch(batch.id)
         # The batch is stored, so a held round is screened once and waits as it is; others go on meanwhile.
         signals = self.store.signals(task.task_id, batch.id)
         authors = [*json.loads(batch.authors or "[]"), *(s.author for s in signals if s.kind in ("review", "ticket"))]
@@ -691,7 +659,7 @@ class ReviewLoop:
                 continue
             mine = [s for s in signals if s.kind == kind]
             if mine:
-                lines += ["", f"## {title}", *(f"- {current_instructions(s.body)}" for s in mine)]
+                lines += ["", f"## {title}", *(f"- {s.body}" for s in mine)]
         lines += ["", "## What to do", ""]
         if threads and batch_id:
             home = self.cfg.paths.workspace.resolve()
@@ -818,10 +786,7 @@ class ReviewLoop:
         into a thread the runner cannot see, since a reply posted before a crash could not be checked for there. It is
         never dropped: a 404 does not tell a deleted thread from one the bot may not see, and no answer of the host
         proves a deletion. Other failures (5xx, timeouts) raise as before and are retried on the next tick."""
-        where = self._reply_mr(task, key, payload)
-        if where is None:
-            return self._reply_waits(task, key, payload, "its merge request cannot be told from the journal or the signal")
-        project_id, iid, url = where
+        project_id, iid, url = payload["project_id"], payload["iid"], payload.get("mr_url") or ""
         marker = f"<!-- arceus:{payload['signal']} -->"
         try:
             thread = [n for n in self.host.notes(project_id, iid, url) if n.discussion_id == payload["discussion"]]
@@ -850,35 +815,7 @@ class ReviewLoop:
         return [o.id for o in self.store.signals(task.task_id, s.batch_id)
                 if (o.repo, o.discussion_id) == (s.repo, s.discussion_id)]
 
-    def _reply_mr(self, task: Task, key: str, payload: dict) -> tuple | None:
-        """Where the reply goes: the merge request pinned in its journal entry. An entry written before pinning
-        is completed from its signal, whose last line is the note's own link, written by the runner: the task's
-        merge request at that link, or else the project of the signal id and the merge request number in the link.
-        None when neither tells it: the reply then waits rather than go to some other merge request."""
-        if payload.get("project_id") is not None and payload.get("iid") is not None:
-            return payload["project_id"], payload["iid"], payload.get("mr_url") or ""
-        s = self.store.signal(payload["signal"])
-        link = s.body.rstrip().rsplit("\n", 1)[-1].strip() if s else ""
-        base = link.split("#", 1)[0]
-        found = None
-        if link.startswith("http") and "#" in link:
-            mr = next((m for m in self.store.task_mrs(task.task_id) if m.url == base), None)
-            if mr:
-                found = (mr.project_id, mr.iid, mr.url)
-            elif (m := _LEGACY_SIGNAL.fullmatch(payload["signal"])) and (n := _MR_NOTE_LINK.search(link)) \
-                    and n.group(2) == m.group(2):
-                project = int(m.group(1)) if m.group(1).isdigit() else m.group(1)
-                found = (project, int(n.group(1)), base)
-        if found:
-            payload.update(project_id=found[0], iid=found[1], mr_url=found[2])
-            self.store.action_payload(key, json.dumps(payload))
-        return found
-
     def _reply_waits(self, task: Task, key: str, payload: dict, reason: str) -> bool:
-        # None of the notes it answers is answered yet, whatever an earlier version marked (it marked a thread's
-        # second note before the reply had gone out).
-        for sig_id in self._thread_signals(task, payload):
-            self.store.mark_unreplied(sig_id)
         if self._waiting.get(key) != reason:  # said when the reason changes, not on every tick
             self._waiting[key] = reason
             self.events.emit("reply_waits", task_id=task.task_id, repo=payload["repo"], signal=payload["signal"],

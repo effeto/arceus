@@ -280,22 +280,18 @@ class Git:
     def drop_checkout(self, clone: Path, dest: Path) -> list[str]:
         """Whatever is at `dest` gone. Safe to repeat, also after a crash halfway. What had been changed or added in
         a checkout of `clone` there, as `dirty_files` names it. `dest` must be in a folder the runner owns
-        (workspace_run.claim_folder): anything there is its own. A linked worktree an earlier version made there is
-        also forgotten by the clone."""
+        (workspace_run.claim_folder): anything there is its own."""
         left: list[str] = []
         if self._checkout_of(clone, dest):
             try:
                 left = self.dirty_files(dest)
             except GitError:
                 pass
-        linked = (dest / ".git").is_file() and not dest.is_symlink()
         if dest.is_symlink():
             dest.unlink()
         elif dest.exists():
             writable(dest)
             shutil.rmtree(dest)
-        if linked and (clone / ".git").exists():
-            self._run(["worktree", "prune"], clone)  # only registrations whose folder is gone
         return left
 
     def commit_all(self, repo: Path, message: str) -> str:

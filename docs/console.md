@@ -130,8 +130,7 @@ research, and people's merge requests it was asked to review. A ticket opens at 
   whole factory's, never this task's spend), opening merge requests, waiting for an answer on the ticket, held by
   the security screen, waiting for people to merge, failed (with the reason, and until when `/continue` resumes it),
   stopped, done.
-- **The agent's question**, whole, with its options, beside a link to the ticket where it is answered. A question
-  kept only in part (its first 1500 characters) says the ticket has the rest.
+- **The agent's question**, whole, with its options, beside a link to the ticket where it is answered.
 - **Now:** the engine's step and since when, when the agent last wrote anything, and whether the runner answers.
 - **Limits:** the time left to answer before `needs_input_fail_after` ("no deadline" for the agent's conclusion
   that nothing needs changing, which waits until the ticket is closed or someone replies), and the review rounds and CI repairs used

@@ -101,7 +101,7 @@ def _config_note(cfg_path, store: ReviewStore) -> str:
 def _mrs(store: ReviewStore, task) -> list[dict]:
     rows = [{"repo": m.repo, "url": m.url, "state": m.state or "opened", "sha": m.published_sha,
              "iid": m.iid} for m in store.task_mrs(task.task_id)]
-    if not rows:  # a task from before the MRs were kept per repository, or one whose records were dropped
+    if not rows:  # MRs the task has links to but no records of
         try:
             urls = json.loads(task.mr_urls or "[]")
         except ValueError:

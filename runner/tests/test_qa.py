@@ -1254,17 +1254,6 @@ def test_an_engine_busy_when_the_run_is_sent_does_not_move_its_times(w):
     assert (later.started_at, later.deadline, later.test_until) == (run.started_at, run.deadline, run.test_until)
 
 
-def test_a_run_prepared_before_runs_kept_their_times_is_stopped_by_its_start(w):
-    queue(w)
-    w.store.update_run(RID, deadline=None, test_until=None)
-    w.now += w.cfg.qa.timeout - timedelta(minutes=1)
-    w.tick()
-    assert w.store.run(RID).state == "running"
-    w.now += timedelta(minutes=2)
-    w.tick()
-    assert w.store.run(RID).outcome == "unfinished"
-
-
 def write_plan(w: World, text: str) -> None:
     out = out_dir(w)
     out.mkdir(parents=True, exist_ok=True)
@@ -1343,22 +1332,6 @@ def test_a_part_the_engine_would_not_read_again_says_so_once_with_its_objections
         "findings.json:\n1. Finding 1 names no URL.\n\n"
         "findings-2.json:\n1. The second finding has no screenshot.\n\n"
         "findings.json changed after its review and was not reviewed again (the engine did not take it (exit 2")
-
-
-def test_a_run_reviewed_before_the_totals_were_left_out_keeps_its_parts_as_reviewed(w):
-    """A run under way across the update: its digests are of the whole file."""
-    import hashlib
-    queue(w)
-    report_in_parts(w)
-    passed(w)
-    run = w.store.run(RID)
-    snap = json.loads(run.snapshot)
-    whole = hashlib.sha256((out_dir(w) / "findings.json").read_bytes()).hexdigest()
-    snap["review"]["digests"]["findings.json"] = whole
-    w.store.update_run(RID, snapshot=json.dumps(snap))
-    passed(w)
-    run = w.store.run(RID)
-    assert run.state == "done" and len(sends(w)) == 1 and "engine_disputed" not in json.loads(run.result)
 
 
 def test_a_check_keeps_its_group_its_cases_its_requirement_and_its_finding(tmp_path):
