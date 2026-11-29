@@ -270,14 +270,14 @@ def test_run_writes_git_credentials_for_the_gitlab_host_only(cfg, secrets, monke
 def test_run_reports_to_the_slack_webhook_and_keeps_its_url_out_of_the_log(cfg, secrets, monkeypatch):
     import dataclasses
 
-    from arceus_runner import notify
+    from arceus_runner import notify, outbox
     hook = "https://hooks.slack.com/services/T0ACME/B0ACME/XXXXsecretXXXX"
     cfg = cfg.model_copy(update={"slack": SlackConfig(webhook_env="SLACK_WEBHOOK_URL",
                                                      notify=SlackNotify(runner_lifecycle=True))})
     secrets = dataclasses.replace(secrets, slack_webhook=hook)
     posts: list[str] = []
-    monkeypatch.setattr(notify, "MIN_GAP", 0.01)   # the pacing between posts and the wait on stop are not what
-    monkeypatch.setattr(notify, "DRAIN_SECONDS", 1)  # this test checks: real seconds otherwise
+    monkeypatch.setattr(outbox, "MIN_GAP", 0.01)   # the pacing between posts and the wait on stop are not what
+    monkeypatch.setattr(outbox, "DRAIN_SECONDS", 1)  # this test checks: real seconds otherwise
 
     def slack(request: httpx.Request) -> httpx.Response:
         posts.append(json.loads(request.content)["text"])

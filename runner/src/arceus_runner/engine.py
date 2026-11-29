@@ -299,10 +299,6 @@ class Engine:
         base = re.sub(r"-+", "-", re.sub(r"[^A-Za-z0-9]", "-", os.path.basename(real))).strip("-") or "proj"
         return f"night-{base}-{hashlib.sha1(real.encode()).hexdigest()[:12]}"
 
-    def folder_task(self, repo: Path) -> str | None:
-        """The task the engine last started in `repo`: `session_task` of the folder's session."""
-        return self.session_task(self.folder_session(repo))
-
     def session_task(self, session: str) -> str | None:
         """The task the engine last started in the folder whose session this is (dispatch.sh writes its id into the
         folder's instance, as `task-id`, once it has decided the folder is not busy, after it has started the

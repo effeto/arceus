@@ -40,7 +40,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from arceus_runner import arch_report
-from arceus_runner.code_review import path_glob
+from arceus_runner.review_text import path_glob
 from arceus_runner.db import FindingChanged, AgentRun, ReviewStore
 from arceus_runner.workspace_run import WorkspaceRun, clean_text, count, link_code, read_instructions
 

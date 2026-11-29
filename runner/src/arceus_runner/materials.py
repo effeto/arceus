@@ -26,13 +26,13 @@ import re
 import secrets
 import stat
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import unquote
 
 from arceus_runner.http import AuthError, NotFound, ServiceError, TooLarge
 from arceus_runner.integrations import Attachment, IssueTracker, key_part
 from arceus_runner.screening import CALL_FILE_BYTES, MAX_CHARS, ScreenFile
+from arceus_runner.times import utc_text
 
 TICKET_DIR = Path(".arceus") / "ticket"
 MANIFEST = "materials.json"
@@ -83,7 +83,7 @@ def local_name(a: Attachment) -> str:
 
 
 def _when(ms: int) -> str:
-    return datetime.fromtimestamp(ms / 1000, UTC).strftime("%Y-%m-%d %H:%M UTC") if ms else "unknown time"
+    return utc_text(ms) if ms else "unknown time"
 
 
 @dataclass(frozen=True)

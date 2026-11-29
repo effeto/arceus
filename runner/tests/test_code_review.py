@@ -9,7 +9,8 @@ from datetime import timedelta
 
 import pytest
 
-from arceus_runner.code_review import attention_matches, parse_request
+from arceus_runner.code_review import parse_request
+from arceus_runner.review_text import attention_matches
 from arceus_runner.config import Config, Secrets
 from arceus_runner.http import ServiceError, TransientError
 from arceus_runner.screening import Verdict
@@ -999,7 +1000,7 @@ def fit_judge(tmp_path_factory):
     """One review run all the way through git, with a finding of fit that holds: it goes back to the author. The
     findings below are then judged the way that review judged its own (read from the reviewer's file, then checked in
     the code of the same merge request), without a run of their own each."""
-    from arceus_runner import code_review
+    from arceus_runner import verdict
     with pytest.MonkeyPatch.context() as mp:
         machine_free(mp, tools=True)
         w = world(tmp_path_factory.mktemp("fit"))
@@ -1025,7 +1026,7 @@ def fit_judge(tmp_path_factory):
                      "findings": [finding]}
             path = tmp_path_factory.mktemp("verdict") / "v.json"
             path.write_text(json.dumps({"summary": "s", "mrs": [entry]}))
-            verdicts, _, _ = code_review.load_verdict(path, {"M1"}, 10)
+            verdicts, _, _ = verdict.load_verdict(path, {"M1"}, 10)
             v = verdicts["M1"]
             [f] = v["findings"]
             if f["severity"] == "fit" and not real(seen["task"], seen["m"], v, f):
@@ -1234,7 +1235,7 @@ def test_a_nested_rule_the_merge_request_weakens_is_judged_by_the_target_branch(
 
 
 def test_a_finding_of_fit_is_one_of_its_merge_request_and_target():
-    from arceus_runner.code_review import _fit_key
+    from arceus_runner.verdict import _fit_key
     f = {"file": "Makefile", "line": 4, "basis": "unasked"}
     base = {"repo": "acme-platform", "iid": 1, "target": "main"}
     keys = {_fit_key(base, f), _fit_key({**base, "iid": 2}, f), _fit_key({**base, "target": "release"}, f),

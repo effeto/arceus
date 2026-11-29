@@ -188,7 +188,7 @@ def snapshot(cfg: Config, issue_url=None, now: float | None = None) -> dict:
     m = read_metrics(cfg)
     db = read_store(cfg, issue_url)
     runner = runner_status(m, now)
-    stuck, starting = runner["stuck"], runner["starting"]
+    starting = runner["starting"]
     recorded = db.get("health") or {}
     failing = [{"check": k, "status": "fail" if v == 2 else "warn", "detail": (recorded.get(k) or {}).get("detail", ""),
                 "since": (recorded.get(k) or {}).get("since")} for k, v in sorted(m.health.items()) if v]

@@ -72,6 +72,7 @@ from arceus_runner.engine import Engine, EngineError
 from arceus_runner.events import EventLog
 from arceus_runner.gitops import Git, GitError
 from arceus_runner.machine import OUT_OF_TIME, Proc, inside, kill_process, remove_tree, scan_processes, tree_size
+from arceus_runner.times import docker_time
 
 OBSERVABILITY = "arceus-observability"  # observability/compose.yaml
 CONSOLE = "arceus-console"  # console/compose.yaml
@@ -100,16 +101,7 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def _ts(value: str | None) -> datetime | None:
-    """ISO times as the runner, SQLite and Docker write them (Docker's nanoseconds cut to micro)."""
-    if not value or value.startswith("0001-01-01"):
-        return None
-    value = re.sub(r"(\.\d{6})\d+", r"\1", value.strip()).replace("Z", "+00:00")
-    try:
-        dt = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+_ts = docker_time  # the runner's, SQLite's and Docker's times alike
 
 
 def _human(n: float) -> str:
@@ -1169,143 +1161,159 @@ class Cleanup:
             now = self._owners()
             if not now.releasable(it.task):
                 return self._kept(it, f"{it.task} has work again since the plan ({now.phase(it.task)})")
-        if it.kind == "container":
-            c = self.docker.container(it.ref)
-            if c is None:
-                return "gone"
-            labels = (c.get("Config") or {}).get("Labels") or {}
-            if it.detail.get("by") == "label" and labels.get(TASK_LABEL) != it.task:
-                return self._kept(it, "its label changed")
-            if labels.get(KEEP_LABEL) == "true" or it.name in self.c.protect.containers \
-                    or labels.get(PROJECT_LABEL) in self._protected_projects():
-                return self._kept(it, "it is protected now")
-            if self._planned and it.task in self._planned.tasks and self._planned.phase(it.task) != "over" \
-                    and not _disposable(c):
-                return self._kept(it, "it is no longer marked disposable")
-            running = (c.get("State") or {}).get("Status") in ("running", "paused", "restarting")
-            if running and it.action != "stop":
-                return self._kept(it, "it runs again")
-            # Its volumes looked at again: `rm -v` must not take one that is protected or someone else's now.
-            mounted = [v for m in c.get("Mounts") or [] if m.get("Type") == "volume" and m.get("Name")
-                       for v in [self.docker.volume(m["Name"])] if v]  # one not read: _volumes_stay keeps them
-            if any(self._volume_protected(v, self._protected_projects()) for v in mounted):
-                return self._kept(it, "a volume it uses is protected now")
-            stay = self._volumes_stay(c, mounted, self.docker.containers(), self._planned) if self._planned else \
-                "the tasks were not read"
-            if stay:
-                it.detail["keep_volumes"] = stay
-            try:
-                if running:
-                    self.docker.stop(it.ref)
-                self.docker.remove_container(it.ref, volumes=not stay)
-            except DockerError as e:
-                if "No such container" in str(e) or "already in progress" in str(e):
-                    return "done" if running else "gone"  # a `--rm` container Docker removed as we stopped it
-                raise
-            return "done"
-        if it.kind == "network":
-            n = self.docker.network(it.ref)
-            if n is None:
-                return "gone"
-            labels = n.get("Labels") or {}
-            if labels.get(KEEP_LABEL) == "true" or labels.get(PROJECT_LABEL) in self._protected_projects():
-                return self._kept(it, "it is protected now")
-            if any(it.name in ((c.get("NetworkSettings") or {}).get("Networks") or {}) for c in self.docker.containers()):
-                return self._kept(it, "a container joined it")
-            try:
-                self.docker.remove_network(it.ref)
-            except DockerError as e:
-                if "not found" in str(e).lower() or "No such network" in str(e):
-                    return "gone"
-                raise
-            return "done"
-        if it.kind == "volume":
-            v = self.docker.volume(it.ref)
-            if v is None:
-                return "gone"
-            labels = v.get("Labels") or {}
-            if v.get("CreatedAt") != it.detail.get("created") or labels != it.detail.get("labels"):
-                return self._kept(it, "a different volume has this name now")
-            if self._volume_protected(v, self._protected_projects()):
-                return self._kept(it, "it is protected now")
-            if any(m.get("Type") == "volume" and m.get("Name") == it.ref
-                   for c in self.docker.containers() for m in c.get("Mounts") or []):
-                return self._kept(it, "a container uses it")
-            try:
-                self.docker.remove_volume(it.ref)
-            except DockerError as e:
-                if "in use" in str(e):
-                    return self._kept(it, "a container uses it")
-                if "no such volume" in str(e).lower():
-                    return "gone"
-                raise
-            return "done"
         if it.kind == "image" and it.action == "prune":
-            it.detail["freed"] = self.docker.prune_build_cache(self.c.build_cache_after)
-            return "done"
-        if it.kind == "image":
-            img = self.docker.image(it.ref)
-            if img is None:
+            return self._do_image_prune(run_id, it)
+        do = {"container": self._do_container, "network": self._do_network, "volume": self._do_volume,
+              "image": self._do_image, "repo": self._do_repo, "branch": self._do_branch, "folder": self._do_folder,
+              "process": self._do_process}.get(it.kind)
+        if do is None:
+            raise ValueError(f"unknown kind {it.kind}")
+        return do(run_id, it)
+
+    def _do_container(self, run_id: str, it: Item) -> str:
+        c = self.docker.container(it.ref)
+        if c is None:
+            return "gone"
+        labels = (c.get("Config") or {}).get("Labels") or {}
+        if it.detail.get("by") == "label" and labels.get(TASK_LABEL) != it.task:
+            return self._kept(it, "its label changed")
+        if labels.get(KEEP_LABEL) == "true" or it.name in self.c.protect.containers \
+                or labels.get(PROJECT_LABEL) in self._protected_projects():
+            return self._kept(it, "it is protected now")
+        if self._planned and it.task in self._planned.tasks and self._planned.phase(it.task) != "over" \
+                and not _disposable(c):
+            return self._kept(it, "it is no longer marked disposable")
+        running = (c.get("State") or {}).get("Status") in ("running", "paused", "restarting")
+        if running and it.action != "stop":
+            return self._kept(it, "it runs again")
+        # Its volumes looked at again: `rm -v` must not take one that is protected or someone else's now.
+        mounted = [v for m in c.get("Mounts") or [] if m.get("Type") == "volume" and m.get("Name")
+                   for v in [self.docker.volume(m["Name"])] if v]  # one not read: _volumes_stay keeps them
+        if any(self._volume_protected(v, self._protected_projects()) for v in mounted):
+            return self._kept(it, "a volume it uses is protected now")
+        stay = self._volumes_stay(c, mounted, self.docker.containers(), self._planned) if self._planned else \
+            "the tasks were not read"
+        if stay:
+            it.detail["keep_volumes"] = stay
+        try:
+            if running:
+                self.docker.stop(it.ref)
+            self.docker.remove_container(it.ref, volumes=not stay)
+        except DockerError as e:
+            if "No such container" in str(e) or "already in progress" in str(e):
+                return "done" if running else "gone"  # a `--rm` container Docker removed as we stopped it
+            raise
+        return "done"
+
+    def _do_network(self, run_id: str, it: Item) -> str:
+        n = self.docker.network(it.ref)
+        if n is None:
+            return "gone"
+        labels = n.get("Labels") or {}
+        if labels.get(KEEP_LABEL) == "true" or labels.get(PROJECT_LABEL) in self._protected_projects():
+            return self._kept(it, "it is protected now")
+        if any(it.name in ((c.get("NetworkSettings") or {}).get("Networks") or {}) for c in self.docker.containers()):
+            return self._kept(it, "a container joined it")
+        try:
+            self.docker.remove_network(it.ref)
+        except DockerError as e:
+            if "not found" in str(e).lower() or "No such network" in str(e):
                 return "gone"
-            labels = (img.get("Config") or {}).get("Labels") or {}
-            if self._image_protected(img, self._protected_projects()):
-                return self._kept(it, "it is protected now")
-            rule = it.detail.get("rule")
-            if rule and TASK_LABEL in labels:
-                return self._kept(it, f"it is labelled for {labels[TASK_LABEL]} now")
-            if rule == "dangling_images" and img.get("RepoTags"):
-                return self._kept(it, "it was tagged since")
-            if rule == "unused_images" and sorted(img.get("RepoTags") or []) != it.detail.get("tags"):
-                return self._kept(it, "its tags changed")
-            try:
-                self.docker.remove_image(it.ref)
-            except DockerError as e:
-                if "No such image" in str(e):
-                    return "gone"
-                if "conflict" in str(e).lower() or "being used" in str(e) or "referenced in multiple" in str(e):
-                    return self._kept(it, "a container or another tag uses it")
+            raise
+        return "done"
+
+    def _do_volume(self, run_id: str, it: Item) -> str:
+        v = self.docker.volume(it.ref)
+        if v is None:
+            return "gone"
+        labels = v.get("Labels") or {}
+        if v.get("CreatedAt") != it.detail.get("created") or labels != it.detail.get("labels"):
+            return self._kept(it, "a different volume has this name now")
+        if self._volume_protected(v, self._protected_projects()):
+            return self._kept(it, "it is protected now")
+        if any(m.get("Type") == "volume" and m.get("Name") == it.ref
+               for c in self.docker.containers() for m in c.get("Mounts") or []):
+            return self._kept(it, "a container uses it")
+        try:
+            self.docker.remove_volume(it.ref)
+        except DockerError as e:
+            if "in use" in str(e):
+                return self._kept(it, "a container uses it")
+            if "no such volume" in str(e).lower():
+                return "gone"
+            raise
+        return "done"
+
+    def _do_image_prune(self, run_id: str, it: Item) -> str:
+        it.detail["freed"] = self.docker.prune_build_cache(self.c.build_cache_after)
+        return "done"
+
+    def _do_image(self, run_id: str, it: Item) -> str:
+        img = self.docker.image(it.ref)
+        if img is None:
+            return "gone"
+        labels = (img.get("Config") or {}).get("Labels") or {}
+        if self._image_protected(img, self._protected_projects()):
+            return self._kept(it, "it is protected now")
+        rule = it.detail.get("rule")
+        if rule and TASK_LABEL in labels:
+            return self._kept(it, f"it is labelled for {labels[TASK_LABEL]} now")
+        if rule == "dangling_images" and img.get("RepoTags"):
+            return self._kept(it, "it was tagged since")
+        if rule == "unused_images" and sorted(img.get("RepoTags") or []) != it.detail.get("tags"):
+            return self._kept(it, "its tags changed")
+        try:
+            self.docker.remove_image(it.ref)
+        except DockerError as e:
+            if "No such image" in str(e):
+                return "gone"
+            if "conflict" in str(e).lower() or "being used" in str(e) or "referenced in multiple" in str(e):
+                return self._kept(it, "a container or another tag uses it")
+            raise
+        return "done"
+
+    def _do_repo(self, run_id: str, it: Item) -> str:
+        repo = Path(it.ref)
+        if self.git.current_branch(repo) != it.detail["branch"] or self.git.head(repo) != it.detail["head"]:
+            return self._kept(it, "the branch moved")
+        if not self.git.dirty_files(repo):
+            return "gone"
+        it.detail["stash"] = self.git.stash_all(
+            repo, f"arceus-cleanup {run_id}: left on {it.detail['branch']} after {it.task} was over")
+        return "done" if it.detail["stash"] else "gone"
+
+    def _do_branch(self, run_id: str, it: Item) -> str:
+        repo, branch = it.ref.rsplit(":", 1)
+        if self.git.current_branch(Path(repo)) == branch or branch in self.git.worktree_branches(Path(repo)):
+            return self._kept(it, "checked out")
+        if self.git.local_branches(Path(repo), branch).get(branch) != it.detail["sha"]:
+            return self._kept(it, "it moved")
+        # The plan read the code host as last fetched: a branch deleted or force-pushed there since may have taken
+        # these commits. Fetched now, with --prune, or the branch stays.
+        try:
+            self.git.fetch(Path(repo))
+        except GitError as e:
+            if OUT_OF_TIME in str(e):
                 raise
-            return "done"
-        if it.kind == "repo":
-            repo = Path(it.ref)
-            if self.git.current_branch(repo) != it.detail["branch"] or self.git.head(repo) != it.detail["head"]:
-                return self._kept(it, "the branch moved")
-            if not self.git.dirty_files(repo):
-                return "gone"
-            it.detail["stash"] = self.git.stash_all(
-                repo, f"arceus-cleanup {run_id}: left on {it.detail['branch']} after {it.task} was over")
-            return "done" if it.detail["stash"] else "gone"
-        if it.kind == "branch":
-            repo, branch = it.ref.rsplit(":", 1)
-            if self.git.current_branch(Path(repo)) == branch or branch in self.git.worktree_branches(Path(repo)):
-                return self._kept(it, "checked out")
-            if self.git.local_branches(Path(repo), branch).get(branch) != it.detail["sha"]:
-                return self._kept(it, "it moved")
-            # The plan read the code host as last fetched: a branch deleted or force-pushed there since may have taken
-            # these commits. Fetched now, with --prune, or the branch stays.
-            try:
-                self.git.fetch(Path(repo))
-            except GitError as e:
-                if OUT_OF_TIME in str(e):
-                    raise
-                return self._kept(it, f"the code host could not be read: {str(e)[:120]}")
-            if not (self.git.on_remote(Path(repo), it.detail["sha"]) or self._published(it.task, it.detail.get("repo", ""),
-                                                                                         it.detail["sha"])):
-                return self._kept(it, "the code host no longer has its commits")
-            self.git.delete_branch_at(Path(repo), branch, it.detail["sha"])
-            return "done"
-        if it.kind == "folder":
-            path = Path(it.ref)
-            kind = path.parent.name
-            return remove_tree(path, Path(self.roots[-1]) / ".arceus" / kind, it, out_of_time=self._out_of_time)
-        if it.kind == "process":
-            p = Proc(int(it.ref.split(":")[0]), int(it.ref.split(":")[1]), _ts(it.detail["started"]) or self.now(),
-                     it.detail["cwd"], it.detail["cmd"], False)
-            if self.kill is kill_process and self._deadline is not None:
-                # SIGTERM, then at most what is left of the pass for it to end before SIGKILL.
-                return kill_process(p, wait=max(0.0, min(10.0, self._deadline - self.mono())))
-            return self.kill(p)
-        raise ValueError(f"unknown kind {it.kind}")
+            return self._kept(it, f"the code host could not be read: {str(e)[:120]}")
+        if not (self.git.on_remote(Path(repo), it.detail["sha"]) or self._published(it.task, it.detail.get("repo", ""),
+                                                                                     it.detail["sha"])):
+            return self._kept(it, "the code host no longer has its commits")
+        self.git.delete_branch_at(Path(repo), branch, it.detail["sha"])
+        return "done"
+
+    def _do_folder(self, run_id: str, it: Item) -> str:
+        path = Path(it.ref)
+        kind = path.parent.name
+        return remove_tree(path, Path(self.roots[-1]) / ".arceus" / kind, it, out_of_time=self._out_of_time)
+
+    def _do_process(self, run_id: str, it: Item) -> str:
+        p = Proc(int(it.ref.split(":")[0]), int(it.ref.split(":")[1]), _ts(it.detail["started"]) or self.now(),
+                 it.detail["cwd"], it.detail["cmd"], False)
+        if self.kill is kill_process and self._deadline is not None:
+            # SIGTERM, then at most what is left of the pass for it to end before SIGKILL.
+            return kill_process(p, wait=max(0.0, min(10.0, self._deadline - self.mono())))
+        return self.kill(p)
 
     @staticmethod
     def _kept(it: Item, why: str) -> str:

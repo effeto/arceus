@@ -39,6 +39,7 @@ from arceus_runner.gitops import GitError
 from arceus_runner.http import BadRequest, NotFound, ServiceError
 from arceus_runner.integrations import CodeHost, Comment, MRStatus, Note, key_part
 from arceus_runner.screening import is_decision
+from arceus_runner.times import parse_time
 
 KIND_TITLES = {
     "code_review": "What the code review found that has to change",
@@ -114,8 +115,7 @@ def _closed_id(mr) -> str:
     return f"closed-{key_part(mr.project_id)}-{key_part(mr.iid)}"
 
 
-def _ts(value: str) -> datetime:
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+_ts = parse_time
 
 
 def _note_signal(mr, note_id) -> str:

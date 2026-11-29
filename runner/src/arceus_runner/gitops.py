@@ -365,10 +365,6 @@ class Git:
                 lines.setdefault(path, []).append([max(start, 1), max(start + count - 1, start, 1)])
         return lines
 
-    def ref_sha(self, repo: Path, ref: str) -> str | None:
-        res = self._run(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], repo, check=False)
-        return res.stdout.strip() or None
-
     def text_lines(self, repo: Path, ref: str, path: str) -> list[str] | None:
         """The lines of a text file at `ref`; None when there is no such file there or it is binary. `path` may come
         from an agent: it only ever names an object, never a file on disk."""

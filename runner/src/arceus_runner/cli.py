@@ -25,7 +25,8 @@ from arceus_runner.health import engine_doctor, local_checks
 from arceus_runner.events import EventLog
 from arceus_runner.integrations import build_code_host, build_tracker
 from arceus_runner.loop import IntegrationChanged, LiveModeUnavailable, make_cleanup, require_mode_ready, run
-from arceus_runner.notify import test_message, webhook_state
+from arceus_runner.notify import test_message
+from arceus_runner.outbox import webhook_state
 from arceus_runner.qa import scenario_name
 from arceus_runner.workspace_run import folder_problem, read_instructions, report_address
 from arceus_runner.slack import Webhook

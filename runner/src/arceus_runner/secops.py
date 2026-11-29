@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -54,6 +54,7 @@ from arceus_runner.workspace_run import (
     report_address,
     write_atomic,
 )
+from arceus_runner.times import parse_time
 
 ADVISORIES = "advisories.json"  # what the agent is given, in its folder
 VERDICTS = "verdicts.json"      # what it writes there
@@ -293,7 +294,7 @@ class SecOpsAgent(WorkspaceRun):
         try:
             listed = [Advisory(**encodable(asdict(a))) for a in self.register.open()]
         except ServiceError as err:
-            waited = self.d.now() - datetime.fromisoformat(run.created_at)
+            waited = self.d.now() - parse_time(run.created_at)
             if isinstance(err, (TransientError, ServicePaused)) and waited < PREPARE_FOR:
                 raise  # no answer: tried again on the next pass (WorkspaceRun.start); a refusal closes the run now
             return extra, ("unfinished", "the advisory register could not be read, so nothing was checked "
@@ -531,7 +532,7 @@ class SecOpsAgent(WorkspaceRun):
             try:
                 self._send(run, result["verdicts"], snap)
             except ServiceError as err:
-                if self.d.now() < datetime.fromisoformat(result["settled_at"]) + SEND_FOR:
+                if self.d.now() < parse_time(result["settled_at"]) + SEND_FOR:
                     raise
                 why = (f"the register did not take them within {SEND_FOR.total_seconds() / 3600:g} h "
                        f"({self._said(str(err))})")

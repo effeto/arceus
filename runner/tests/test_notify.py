@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from arceus_runner import notify
+from arceus_runner import notify, outbox
 from arceus_runner.checks import Check
 from arceus_runner.config import Config
 from arceus_runner.db import ReviewStore as TaskStore
@@ -95,7 +95,7 @@ class Bench:
         """Everything due goes out, one post per MIN_GAP; what was posted now."""
         before = len(self.slack.posts)
         for _ in range(100):
-            self.clock.advance(seconds=notify.MIN_GAP + 0.01)
+            self.clock.advance(seconds=outbox.MIN_GAP + 0.01)
             if not self.sender.send_one() and not self.sender.outbox().pending():
                 break
         return self.slack.posts[before:]
@@ -155,7 +155,7 @@ def test_a_question_goes_before_routine_and_one_post_per_gap(b):
     b.notifier.put("q", "question", notify.URGENT, "question")
     b.clock.advance(seconds=5)
     assert b.sender.send_one() and not b.sender.send_one()  # the second waits for MIN_GAP
-    b.clock.advance(seconds=notify.MIN_GAP + 0.01)
+    b.clock.advance(seconds=outbox.MIN_GAP + 0.01)
     assert b.sender.send_one()
     assert [p.split("\n")[0] for p in b.slack.posts[-2:]] == ["question", "summary"]
     assert re.search(r"\n_acme · #\d+_$", b.slack.posts[0])  # the visible number: a repeated post is recognisable
@@ -209,7 +209,7 @@ def test_a_broken_webhook_stays_paused_across_a_restart(b):
 def test_the_runners_secrets_never_reach_slack(b):
     secret = "glpat-SECRET&<token>1234"
     b.events._redact.append(secret)
-    escaped = notify.esc(secret)
+    escaped = outbox.esc(secret)
     b.task(summary=f"Rotate {secret}", reason=None)
     b.notifier.tick("working")
     out = b.flush()
@@ -245,7 +245,7 @@ def test_a_broken_webhook_is_a_warning_not_a_failure_and_keeps_the_messages(b):
     assert [p.split("\n")[0] for p in b.flush()] == ["question"]
     assert b.sender.check().status == "ok" and b.events_named("slack_restored")
     # doctor reads what the runner last knew
-    assert notify.webhook_state(b.store).status == "ok"
+    assert outbox.webhook_state(b.store).status == "ok"
     log = b.cfg.paths.events.read_text()
     assert "XXXXsecretXXXX" not in log and "hooks.slack.com" not in log
 
@@ -992,7 +992,7 @@ def lw(tmp_path, secrets):
 def drain(w) -> list[str]:
     before = len(w.slack.posts)
     while w.runner.notifier.sender.send_one() or w.runner.notifier.sender.outbox().pending():
-        w.clock.advance(notify.MIN_GAP + 0.01)
+        w.clock.advance(outbox.MIN_GAP + 0.01)
     return w.slack.posts[before:]
 
 
@@ -1023,7 +1023,7 @@ def test_the_loop_tells_start_question_answer_and_which_situation_it_is_in(lw):
     w.tick()
     for _ in range(3):
         sender.paused_until = 0
-        w.clock.advance(notify.MIN_GAP + 0.01)
+        w.clock.advance(outbox.MIN_GAP + 0.01)
         assert sender.send_one()
     w.runner.poll_local()
     assert w.runner.health["slack.webhook"] == "warn" and w.runner.can_take()

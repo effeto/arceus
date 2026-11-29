@@ -32,6 +32,7 @@ from arceus_runner import media, qa_report, qa_scenarios
 from arceus_runner.db import AgentRun, ReviewStore
 from arceus_runner.notify import clip_sentences
 from arceus_runner.workspace_run import WorkspaceRun, clean_text, count, link_code, read_instructions
+from arceus_runner.times import parse_time
 
 FINDINGS = "findings.json"
 # The engine's review reads at most this many characters of one report file (review-gate.sh: report-text --max
@@ -602,9 +603,9 @@ class QaAgent(WorkspaceRun):
         out = self.out_dir(run)
         review = self.review_link(run).relative_to(ws).as_posix()
         assert run.deadline and run.test_until and run.started_at
-        deadline = datetime.fromisoformat(run.deadline).astimezone(timezone.utc)
-        stop = datetime.fromisoformat(run.test_until).astimezone(timezone.utc)
-        hours = (deadline - datetime.fromisoformat(run.started_at)).total_seconds() / 3600
+        deadline = parse_time(run.deadline).astimezone(timezone.utc)
+        stop = parse_time(run.test_until).astimezone(timezone.utc)
+        hours = (deadline - parse_time(run.started_at)).total_seconds() / 3600
         named = (extra.get("scenario") or {}).get("name")
         lines = [f"Test run {run.n} of the platform" + (f", scenario \u201c{named}\u201d" if named else "")
                  + ": test it the way the instructions below ask, and report what you found.", "",

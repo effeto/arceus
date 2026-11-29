@@ -14,6 +14,7 @@ from arceus_runner.integrations import Comment, IssueDetails, IssueTracker, Repo
 from arceus_runner.replies import unattributed
 
 # Why the engine refused to start a task, by its exit code (engine/SERVER.md).
+CONTINUE = "/continue"  # a comment that starts with this, from someone allowed, resumes a failed task (_continuable)
 START_REFUSED = {
     76: "the repository folder is not a git repository",
     77: "the working tree has uncommitted changes from an earlier attempt",

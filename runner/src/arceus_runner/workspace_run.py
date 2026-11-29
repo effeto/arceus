@@ -54,6 +54,7 @@ from arceus_runner.integrations import Repo
 from arceus_runner.replies import unattributed
 from arceus_runner.screening import MAX_CHARS, POLICY_VERSION, ScreenUnavailable, digest, mechanical_notes, trusted
 from arceus_runner.workspace import AgentContext
+from arceus_runner.times import parse_time
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 SLOT_GRACE = timedelta(hours=1)   # a scheduled time is queued within this long after it, never later
@@ -146,10 +147,7 @@ FOLDER_MARK_TEXT = ("The Arceus runner's folder for test runs (config qa.workspa
                     "checkouts here; keep nothing of your own in it.\n")
 
 
-def _when(stamp: str) -> datetime:
-    """An ISO time as the engine or the runner wrote it (`Z` or an offset)."""
-    when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+_when = parse_time
 
 
 def own_git(home: Path) -> bool:
@@ -763,14 +761,14 @@ class WorkspaceRun:
         """Past the time the run was given when it was prepared. A run prepared before runs kept their deadline
         counts its timeout from its start."""
         if run.deadline:
-            return self.d.now() > datetime.fromisoformat(run.deadline)
-        started = datetime.fromisoformat(run.started_at) if run.started_at else self.d.now()
+            return self.d.now() > parse_time(run.deadline)
+        started = parse_time(run.started_at) if run.started_at else self.d.now()
         return self.d.now() - started > self.c.timeout
 
     def _given(self, run: AgentRun) -> timedelta:
         """How long the run was given."""
         if run.deadline and run.started_at:
-            return datetime.fromisoformat(run.deadline) - datetime.fromisoformat(run.started_at)
+            return parse_time(run.deadline) - parse_time(run.started_at)
         return self.c.timeout
 
     # -- following one ------------------------------------------------------------------------------

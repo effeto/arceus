@@ -13,7 +13,6 @@ back into the file without touching anything else.
 
 from __future__ import annotations
 
-import difflib
 import io
 import re
 import types
