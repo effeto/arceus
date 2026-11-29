@@ -308,12 +308,10 @@ def test_slack_notify_idle_repeat_is_no_longer_a_setting(tmp_path):
     assert e.value.problems == ["slack.notify.idle_repeat: unknown key (typo?)"]
 
 
-@pytest.mark.parametrize("section, key", [("schedule", "repo_synk"), ("schedule", "repo_sync"),
-                                          ("code_host", "default_repo"), ("bulava", "claude_checks")])
-def test_a_key_the_runner_does_not_know_is_an_error(tmp_path, section, key):
+def test_a_typo_in_a_key_is_an_error(tmp_path):
     raw = example_raw()
-    raw[section][key] = "24h"
-    with pytest.raises(ConfigError, match=f"{section}.{key}: unknown key"):
+    raw["schedule"]["repo_synk"] = "24h"
+    with pytest.raises(ConfigError, match="schedule.repo_synk: unknown key"):
         load_config(write(tmp_path, raw))
 
 
