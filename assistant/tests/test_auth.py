@@ -9,9 +9,13 @@ from assistant import brain
 from assistant.brain import BAD_KEY, NO_KEY, BrainConfig, error_words
 from tests.test_chat import keyed
 
-PARENT = {"PATH": "/usr/bin:/bin", "HOME": "/home/factory", "LANG": "uk_UA.UTF-8",
-          "ANTHROPIC_API_KEY": "sk-ant-parent", "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-owner",
-          "ANTHROPIC_AUTH_TOKEN": "bearer-x", "SLACK_BOT_TOKEN": "xoxb-1", "CLAUDE_CONFIG_DIR": "/home/factory/.claude"}
+def parent(tmp: Path) -> dict:
+    """The server's own environment. Its home is made under the test's folder: on a Mac /home is an automount point,
+    and a stand-in python started with HOME under it waits seconds for the automounter."""
+    home = tmp / "factory"
+    return {"PATH": "/usr/bin:/bin", "HOME": str(home), "LANG": "uk_UA.UTF-8",
+            "ANTHROPIC_API_KEY": "sk-ant-parent", "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-owner",
+            "ANTHROPIC_AUTH_TOKEN": "bearer-x", "SLACK_BOT_TOKEN": "xoxb-1", "CLAUDE_CONFIG_DIR": str(home / ".claude")}
 
 
 def recording_claude(tmp: Path) -> Path:
@@ -31,7 +35,7 @@ def turn(cfg: BrainConfig) -> list:
 
 
 def test_the_team_key_from_assistant_env_is_all_claude_gets(tmp_path, monkeypatch):
-    for k, v in PARENT.items():
+    for k, v in parent(tmp_path).items():
         monkeypatch.setenv(k, v)
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     c = BrainConfig(claude_bin=str(recording_claude(tmp_path)), workdir=tmp_path, prompt_file=tmp_path / "p",
@@ -82,13 +86,10 @@ def test_a_refused_key_is_said_as_such_never_as_a_sign_in_to_fix_by_logging_in()
 
 
 def test_subscription_is_the_developers_own_sign_in_as_before_and_never_an_api_key(tmp_path, monkeypatch):
-    for k, v in PARENT.items():
+    for k, v in parent(tmp_path).items():
         monkeypatch.setenv(k, v)
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
-    # The developer's home, made here: on a Mac /home is an automount point, and a stand-in python started with
-    # HOME under it waits seconds for the automounter.
-    home = str(tmp_path / "factory")
-    monkeypatch.setenv("HOME", home)
+    home = parent(tmp_path)["HOME"]
     c = BrainConfig(claude_bin=str(recording_claude(tmp_path)), workdir=tmp_path, prompt_file=tmp_path / "p",
                     settings_file=tmp_path / "s", auth="subscription")
     assert turn(c)[-1].kind == "done"

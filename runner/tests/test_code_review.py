@@ -1045,15 +1045,17 @@ def fit_judge(tmp_path_factory):
         w.store.close()
 
 
+@pytest.mark.xdist_group("fit_judge")
 @pytest.mark.parametrize("finding", [
     FIT,                                                                          # the line of existing code
     {**FIT, "basis": "rule", "evidence": f'CLAUDE.md: "{RULE}"'},                 # the rule, quoted with its file
-])
+], ids=["existing-code-line", "rule-quoted-with-its-file"])
 def test_a_finding_of_fit_that_stands_on_what_it_names_stays_one(fit_judge, finding):
     """The judging below gives "fit" where it should: its "suggestion"s are its own verdicts, not its only answer."""
     assert fit_judge(finding) == "fit"
 
 
+@pytest.mark.xdist_group("fit_judge")
 @pytest.mark.parametrize("finding", [
     {**FIT, "basis": "rule", "evidence": "Project style."},                       # no rule quoted, no file named
     {**FIT, "basis": "existing", "evidence": "the validators module"},            # no place of the existing code
@@ -1064,7 +1066,7 @@ def test_a_finding_of_fit_that_stands_on_what_it_names_stays_one(fit_judge, find
     {**FIT, "line": None},
     {**FIT, "line": -5},
     {**FIT, "line": 40},                                                          # far from what the change touches
-])
+], ids=["rule-no-quote-no-file", "existing-no-place", "needless-no-plain-form", "unasked-names-nothing", "file-the-change-does-not-touch", "no-file", "no-line", "negative-line", "line-far-from-the-change"])
 def test_a_finding_of_fit_without_the_evidence_its_basis_needs_is_a_suggestion(fit_judge, finding):
     assert fit_judge(finding) == "suggestion"
 
@@ -1191,6 +1193,7 @@ def test_only_a_finding_of_fit_already_sent_for_the_same_code_is_held_back(w):
     assert len(sends(w)) == 2 and "The name is checked twice" in text and "A name check of its own" not in text
 
 
+@pytest.mark.xdist_group("fit_judge")
 @pytest.mark.parametrize("finding", [
     {**FIT, "basis": "rule", "evidence": "CLAUDE.md:9 it's different"},                     # no rule quoted
     {**FIT, "basis": "rule", "evidence": 'CLAUDE.md: "Every helper lives in app/helpers.py, always."'},  # not there
@@ -1204,7 +1207,7 @@ def test_only_a_finding_of_fit_already_sent_for_the_same_code_is_held_back(w):
     {**FIT, "evidence": "app/validators.py:8 validate_2"},              # the name is on the line above, not this one
     {**FIT, "basis": "rule", "evidence": f'web/CLAUDE.md: "{NESTED}"'},  # names a source that is not there
     {**FIT, "basis": "rule", "evidence": f'app/CLAUDE.md: "{NESTED}"'},  # a rule of app/, for a file outside it
-])
+], ids=["rule-not-quoted", "rule-not-in-the-file", "line-zero", "line-past-the-end", "no-such-file", "unasked-only-names", "rule-made-up", "line-not-the-code-named", "binary-file", "name-on-another-line", "rule-file-not-there", "rule-of-another-folder"])
 def test_a_finding_of_fit_the_code_does_not_bear_out_is_a_suggestion(fit_judge, finding):
     assert fit_judge(finding) == "suggestion"
 
@@ -1299,6 +1302,7 @@ def test_changed_lines_read_lines_that_start_like_file_headers_as_lines_and_igno
 UNASKED = {**FIT, "basis": "unasked", "evidence": "the `verify` target the ticket does not ask for"}
 
 
+@pytest.mark.xdist_group("fit_judge")
 @pytest.mark.parametrize("scope", [
     pytest.param([{"what": "a `verify` target", "asked_by": "o.lead 11-20: keep the verify target"}],
                  id="only-an-entry-somebody-asked-for"),

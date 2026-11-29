@@ -36,3 +36,5 @@ arceus_runner = ["console/templates/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# With -n, tests marked xdist_group("…") run in one worker, so a module fixture they share is built once.
+addopts = "--dist loadgroup"

@@ -2077,6 +2077,7 @@ def gate_stop(tmp_path_factory):
         w.store.close()
 
 
+@pytest.mark.xdist_group("gate_stop")
 @pytest.mark.parametrize("review_why,note,reason,shown,hidden", [
     ("reviewer unreachable 5x: рецензент (codex) зупинився з кодом 1 at /home/arceus/.codex", "",
      "the reviewer (Codex) could not be reached, so the work was not reviewed", [], ["зупинився", "/home/arceus"]),
@@ -2104,7 +2105,7 @@ def gate_stop(tmp_path_factory):
     ("STATE: COMPLETE\nVERDICT: PASS\n\n" + UNREADABLE, "",
      "the state of the work could not be read after the review, so nothing was published",
      ["Someone with access to the server should check", "/continue"], ["/srv/ws", "[GATE]", "acme-platform"]),
-])
+], ids=["reviewer-unreachable", "left-uncommitted", "worker-failed", "stalled", "rounds-ran-out", "no-change-with-a-diff", "final-checks", "work-kept-moving", "moved-at-the-round-limit", "work-unreadable"])
 def test_each_stop_of_the_review_gate_says_what_it_was(gate_stop, review_why, note, reason, shown, hidden):
     """`needs-user` is many different stops of Bulava's gate; the ticket names the one the receipt names, with only
     what the runner picked out of `review_why` (tests/test_real_gate.py runs the same stops through the real gate)."""

@@ -15,7 +15,7 @@ from tests.test_console_auth import PASSWORD
 
 
 @pytest.fixture
-def w(tmp_path: Path):
+def w(tmp_path: Path, cheap_passwords):
     db = tmp_path / "console" / "console.db"
     with ConsoleStore(db) as s:
         s.use_link(s.make_link("invite", "owner@example.com", {"admin"}, actor="test"), PASSWORD, "Owner")
