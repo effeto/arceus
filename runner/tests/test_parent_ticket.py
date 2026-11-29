@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
-from .harness import World
 from .test_materials import dispatched
 from .test_security import queue
 

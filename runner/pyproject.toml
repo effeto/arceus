@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8", "pytest-xdist>=3"]
+test = ["pytest>=8", "pytest-xdist>=3", "beautifulsoup4>=4.12"]
 # The web console (arceus_runner.console): its container installs these; the runner itself does not need them.
 console = [
   "starlette>=1.10,<2",

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 import urllib.error
 import urllib.request
@@ -20,7 +19,7 @@ from arceus_runner.metrics import Metrics
 from arceus_runner.cli import qa_check
 from arceus_runner.qa import Limits, index_rows, load_findings, outcome_of
 
-from .conftest import GL_TOKEN, YT_TOKEN, org_words, read_events
+from .conftest import GL_TOKEN, YT_TOKEN, css_rules, org_words, read_events
 from .harness import agent_folder, ended, git, take, World
 
 EXAMPLE = Path(__file__).parents[2] / "config" / "qa-instructions.example.md"
@@ -1645,24 +1644,62 @@ class _Page(HTMLParser):
                 self.off[-1] = " ".join((self.off[-1] + " " + data).split())
 
 
-def test_every_filter_on_a_report_page_has_its_rules_and_hides_what_the_page_marks():
+def _with_filters(body: str, **checked: str):
+    """The report page with the given radios checked (by name: qa_show="ok"), and what its stylesheet then does: the
+    elements a rule hides, and the ones a rule for a checked filter colours."""
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(body, "html.parser")
+    for radio in soup.select("input.qa-radio"):
+        want = checked.get(radio["name"].replace("-", "_"), "all")
+        if radio["id"] == f"{radio['name']}-{want}":
+            radio["checked"] = ""
+        elif radio.has_attr("checked"):
+            del radio["checked"]
+    hidden, lit = set(), set()
+    for selectors, props in css_rules(qa_report.STYLE):
+        for sel in selectors:
+            try:
+                found = soup.select(sel)
+            except Exception:  # noqa: BLE001 - :hover and the like: nothing a filter does
+                continue
+            if props.get("display") == "none":
+                hidden |= {id(e) for e in found}
+            if ":checked" in sel and props.get("color"):
+                lit |= {id(e) for e in found}
+    shown = lambda e: not any(id(x) in hidden for x in [e, *e.parents])  # noqa: E731
+    return soup, shown, lambda e: id(e) in lit
+
+
+def test_each_filter_shows_exactly_its_items_and_lights_its_own_label():
     """
-    Test the page and the stylesheet against each other: every filter the page offers lights its own label and hides
-    something, and every class a filter hides by is one the page's checks and findings carry.
+    Test the report page with its stylesheet, each filter checked in turn: every item a filter is for is visible and
+    every other one hidden (a group of checks with none of its kind goes too), and the filter's own label is lit while
+    the others of its row are not.
     """
-    __, body = qa_report.run_body(_qa_run_view(), "acme", ZoneInfo("UTC"))
+    findings = [{"title": f"A {kind} problem", "severity": "minor", "type": kind, "steps": [], "evidence": [],
+                 "code": []} for kind in qa_report.TYPES]
+    __, body = qa_report.run_body(_qa_run_view(findings=findings), "acme", ZoneInfo("UTC"))
     page = _Page(body)
-    style = " ".join(qa_report.STYLE.split())
-    radios = [i for i in page.inputs if i.startswith(("qa-show-", "qa-type-")) and not i.endswith("-all")]
-    assert radios
-    for radio in radios:
-        assert f'#{radio}:checked ~' in style and f'label[for="{radio}"]' in style, radio
-        hidden = [h for h in re.findall(rf"#{radio}:checked ~ ([^,{{]+)", style) if "label[" not in h]
-        assert hidden, radio
-        for item, kept in {k for h in hidden for k in re.findall(r"\.([\w-]+):not\(\.([\w-]+)\)", h)}:
-            # The filter keeps the items of one class: this page's items carry it.
-            assert any({item, kept} <= c for c in page.classes), (radio, item, kept)
-    assert "color" in style.split(".qa-item > summary", 1)[1].split("}", 1)[0]  # its own colour, not a page's
+    assert {f"qa-type-{k}" for k in qa_report.TYPES} <= set(page.inputs)  # every type has a filter here
+    for kind in [r.removeprefix("qa-show-") for r in page.inputs if r.startswith("qa-show-")]:
+        soup, shown, lit = _with_filters(body, qa_show=kind)
+        checks = soup.select(".qa-checks .qa-item")
+        found = soup.select(".qa-finding")
+        assert checks and found
+        for item in checks:
+            assert shown(item) == (kind == "all" or kind in item["class"]), (kind, item["class"])
+        for item in found:
+            assert shown(item) == (kind in ("all", "finding")), (kind, item["class"])
+        for group in soup.select(".qa-checks .qa-group"):
+            assert shown(group) == (kind == "all" or bool(group.select(f".qa-item.{kind}"))), kind
+        for label in soup.select('.qa-filter:not(.qa-types) label'):
+            assert lit(label) == (label["for"] == f"qa-show-{kind}"), (kind, label["for"])
+    for kind in ("all", *qa_report.TYPES):
+        soup, shown, lit = _with_filters(body, qa_type=kind)
+        for item in soup.select(".qa-finding"):
+            assert shown(item) == (kind == "all" or f"qa-type-{kind}" in item["class"]), (kind, item["class"])
+        for label in soup.select(".qa-types label"):
+            assert lit(label) == (label["for"] == f"qa-type-{kind}"), (kind, label["for"])
 
 
 def test_notes_are_listed_with_what_was_left_out():

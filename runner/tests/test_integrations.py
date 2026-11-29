@@ -24,7 +24,7 @@ from arceus_runner.integrations import build_code_host, build_tracker
 
 from .conftest import EXAMPLE, example_raw
 from .memory_providers import MemoryHost, MemoryTracker
-from .harness import git, World
+from .harness import FakeDocker, git, World
 
 SRC = Path(loop.__file__).parent
 DEBOUNCE = timedelta(minutes=6)
@@ -394,6 +394,7 @@ def test_runner_db_refuses_another_tracker_and_rebind_takes_a_new_address(cfg, s
 
     monkeypatch.setattr(loop, "build_tracker", lambda c, s: built(c, s)[0])
     monkeypatch.setattr(loop, "build_code_host", lambda c, s: built(c, s)[1])
+    monkeypatch.setattr(loop, "Docker", FakeDocker)  # run() cleans up: never the machine's own Docker
     assert loop.run(cfg, secrets, once=True) == 0
     moved = cfg.model_copy(update={"tracker": cfg.tracker.model_copy(update={"url": "https://yt.new.example"})})
     with pytest.raises(loop.IntegrationChanged, match="belongs to tracker 'youtrack https://youtrack.example.com "

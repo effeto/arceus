@@ -20,6 +20,7 @@ same_file() { return 0; }
 unit_text() { :; }
 engine_unit_text() { :; }
 running_bulava_tasks() { :; }
+require_valid_config() { :; }   # config.yaml is not what this test is about
 UNIT=/dev/null ENGINE_UNIT=/dev/null
 
 # systemctl: $T/<unit>.active (yes|no), $T/<unit>.etc and $T/<unit>.run (enable links, present or not).

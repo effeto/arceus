@@ -20,7 +20,6 @@ from arceus_runner.db import ReviewStore  # noqa: E402
 from arceus_runner.texts import PROJECT_NOTES_LIMIT, ProjectNotesError, project_notes  # noqa: E402
 from arceus_runner.workspace_run import MAX_INSTRUCTIONS, read_instructions  # noqa: E402
 
-from tests.conftest import example_raw  # noqa: E402
 from tests.test_console_auth import console_raw, console_settings, csrf_of, make_admin, signed_in  # noqa: E402
 from tests.test_console_qa import person  # noqa: E402
 
@@ -266,11 +265,9 @@ def test_a_post_without_the_token_changes_nothing(w):
 
 
 def test_the_console_container_sees_the_triage_notes_folder(tmp_path):
-    raw = example_raw()
-    raw["paths"] = {"db": str(tmp_path / "data" / "runner.db"), "secrets": str(tmp_path / "data" / "secrets.env")}
+    raw = console_raw(tmp_path, db=str(tmp_path / "data" / "runner.db"), secrets=str(tmp_path / "data" / "secrets.env"))
     raw["secops"] = {"instructions": str(tmp_path / "elsewhere" / "secops" / "instructions.md")}
-    config = tmp_path / "config.yaml"
-    config.write_text(yaml.safe_dump(raw))
+    config = console_settings(tmp_path, raw).config_path
     assert (tmp_path / "elsewhere" / "secops").resolve() in _read_dirs(load_config(config))
 
 

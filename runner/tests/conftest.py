@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from pathlib import Path
 
 import httpx
@@ -84,22 +85,33 @@ def nothing_from_this_machine(monkeypatch):
     machine_free(monkeypatch)
 
 
+class _HealthShutil:
+    """shutil as the health checks see it: every CLI they look for is there. Nothing else in the process sees that:
+    Docker, git and the rest still find what is really installed."""
+
+    def __init__(self):
+        self.which = lambda name: f"/usr/bin/{name}"
+
+    def __getattr__(self, name):
+        return getattr(shutil, name)
+
+
 @pytest.fixture(autouse=True)
 def no_real_tools(monkeypatch):
-    """Every CLI the health checks look for is there, and the engine's folder (a temp folder this user owns; on a
+    """The health checks find every CLI they look for, and the engine's folder (a temp folder this user owns; on a
     server /opt/bulava is root's) is not writable by the runner. A test about either says otherwise itself."""
-    monkeypatch.setattr("arceus_runner.health.shutil.which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr("arceus_runner.bulava._writable_by_us", lambda root: [])
+    machine_free(monkeypatch, tools=True, machine=False)
 
 
-def machine_free(mp: pytest.MonkeyPatch, tools: bool = False) -> None:
-    """What nothing_from_this_machine does, for a fixture wider than one test (it has no function's monkeypatch).
-    `tools`: also what no_real_tools does."""
-    mp.setattr("arceus_runner.health.autostart", lambda: [])
-    # Nor its free disk: a full CI runner or laptop would stop new tasks in tests that are not about it.
-    mp.setattr("arceus_runner.health.disk", lambda cfg: Check("disk_free", "ok", "50% free (100 GB)"))
+def machine_free(mp: pytest.MonkeyPatch, tools: bool = False, machine: bool = True) -> None:
+    """What nothing_from_this_machine (`machine`) and no_real_tools (`tools`) do, also for a fixture wider than one
+    test (it has no function's monkeypatch)."""
+    if machine:
+        mp.setattr("arceus_runner.health.autostart", lambda: [])
+        # Nor its free disk: a full CI runner or laptop would stop new tasks in tests that are not about it.
+        mp.setattr("arceus_runner.health.disk", lambda cfg: Check("disk_free", "ok", "50% free (100 GB)"))
     if tools:
-        mp.setattr("arceus_runner.health.shutil.which", lambda name: f"/usr/bin/{name}")
+        mp.setattr("arceus_runner.health.shutil", _HealthShutil())
         mp.setattr("arceus_runner.bulava._writable_by_us", lambda root: [])
 
 
@@ -127,3 +139,21 @@ def w(tmp_path, secrets):
     from .harness import World
     with World(tmp_path, secrets) as world:
         yield world
+
+
+def css_rules(style: str) -> list[tuple[list[str], dict[str, str]]]:
+    """The stylesheet's rules as (selectors, the properties it sets), comments dropped and @media blocks flattened. A
+    property is the last one of its name in the block; custom properties (--name) are not properties of the element."""
+    style = re.sub(r"/\*.*?\*/", "", style, flags=re.S)
+    rules = []
+    for block in re.sub(r"@media[^{]*\{", "", style).split("}"):
+        if "{" not in block:
+            continue
+        head, body = block.rsplit("{", 1)
+        props = {}
+        for decl in body.split(";"):
+            name, colon, value = decl.partition(":")
+            if colon and not name.strip().startswith("--"):
+                props[name.strip().lower()] = value.strip()
+        rules.append(([x.strip() for x in head.split(",") if x.strip()], props))
+    return rules
