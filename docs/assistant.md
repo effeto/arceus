@@ -51,7 +51,9 @@ browser ─https─▶ console nginx ─ /assistant/ ─▶ auth_request /_conso
   makes a second one). A worker writes `artifacts/<task>.md`, checking every claim in the code; Codex reviews it as a
   research result. The ticket then replaces the brief: `checked: passed`, or `notes` with Codex's remaining objections
   under it. When the engine cannot (no sign-in, Codex away, nothing written, session lost, over `timeout`) her brief
-  stays, `checked: unchecked`, with the reason. Measured: about 2 minutes; Codex caught decisions she had attributed to
+  stays, `checked: unchecked`, with the reason. A check given up on (over `timeout`, or its draft dismissed) still
+  holds the engine until the engine says it is over, so nothing new refreshes the code under it; an engine that does not
+  answer is asked again, never read as an answer. Measured: about 2 minutes; Codex caught decisions she had attributed to
   the manager. The engine runs as its own Linux user (`ENGINE_USER`) that cannot read the assistant's database, tokens
   or the factory's secrets; it has a copy of the code mirror that root refreshes before every ticket. The assistant
   reaches it only through `/usr/local/bin/fa-ticket-engine` (`sudo -n`; `assistant.ticket_engine.bridge`). Setup:

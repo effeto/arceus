@@ -689,3 +689,83 @@ def test_a_ticket_step_that_fails_is_logged_and_the_loop_goes_on(tmp_path, monke
         client.portal.call(two_steps)
     assert len(steps) >= 2  # the loop went on after the first failure
     assert any(r.getMessage() == "a ticket step failed" and "bad step" in str(r.exc_info[1]) for r in caplog.records)
+
+
+def test_a_check_given_up_on_holds_the_engine_until_it_says_it_is_over(tmp_path, monkeypatch):
+    bridge = FakeBridge()
+    client, s = chat(tmp_path, monkeypatch, bridge)
+    with client:
+        app, cid, d1 = proposed(client, s)
+        _, _, d2 = proposed(client, s)
+        app.ticket_step()
+        tid1 = app.store.draft(d1.id).prep_task
+        s.ticket_engine.timeout_s = 0  # the first check is past its time while the engine still runs it
+        real = bridge.__call__
+        unreachable = {"on": True}
+
+        def run(cmd, **kw):
+            if cmd[1] == "show" and unreachable["on"]:
+                raise subprocess.TimeoutExpired(cmd, 120)
+            return real(cmd, **kw)
+        app.engine._run = run
+        time.sleep(0.01)
+        app.ticket_step()
+        app.ticket_step()
+        assert app.store.draft(d1.id).state == "draft" and app.store.draft(d1.id).checked == "unchecked"
+        assert [c[0] for c in bridge.calls].count("sync") == 1  # nothing touched the workspace under the old one
+        assert app.store.engine_held() == [tid1]
+        unreachable["on"] = False
+        app.ticket_step()  # the engine still runs it
+        assert [c[0] for c in bridge.calls].count("sync") == 1 and app.store.engine_held() == [tid1]
+        bridge.finish(tid1, review="passed")
+        app.ticket_step()
+        assert app.store.engine_held() == [] and [c[0] for c in bridge.calls].count("dispatch") == 2
+
+
+def test_a_draft_put_aside_while_it_is_checked_holds_the_engine_until_its_check_is_over(tmp_path, monkeypatch):
+    bridge = FakeBridge()
+    client, s = chat(tmp_path, monkeypatch, bridge)
+    with client:
+        app, cid, d1 = proposed(client, s)
+        _, _, d2 = proposed(client, s)
+        app.ticket_step()
+        tid1 = app.store.draft(d1.id).prep_task
+        assert app.store.dismiss_draft(d1.id, "manager@example.com")
+        app.ticket_step()
+        assert [c[0] for c in bridge.calls].count("dispatch") == 1 and app.store.engine_held() == [tid1]
+        bridge.finish(tid1, review="passed")
+        app.ticket_step()
+        assert app.store.engine_held() == [] and [c[0] for c in bridge.calls].count("dispatch") == 2
+
+
+def test_a_result_the_engine_did_not_answer_for_is_read_again_and_the_next_draft_goes_on(tmp_path, monkeypatch, caplog):
+    bridge = FakeBridge()
+    client, s = chat(tmp_path, monkeypatch, bridge)
+    with client:
+        app, cid, d1 = proposed(client, s)
+        _, _, d2 = proposed(client, s)
+        app.ticket_step()
+        tid1 = app.store.draft(d1.id).prep_task
+        app.store.prep_started_as(d2.id, tid2 := f"fa-{cid[:12]}-{d2.id}")
+        bridge.finish(tid1, review="passed")
+        bridge.finish(tid2, review="passed")
+        real = bridge.__call__
+
+        def run(cmd, **kw):
+            if cmd[1:3] == ["artifact", tid1]:
+                raise subprocess.TimeoutExpired(cmd, 120)
+            return real(cmd, **kw)
+        app.engine._run = run
+        app.ticket_step()
+        assert app.store.draft(d1.id).state == "preparing" and app.store.draft(d1.id).checked is None
+        assert app.store.draft(d2.id).state == "draft"
+        assert any(tid1 in r.getMessage() and r.exc_info for r in caplog.records)
+        app.engine._run = real
+        app.ticket_step()
+        assert app.store.draft(d1.id).checked == "passed"
+
+
+def test_a_show_that_fails_with_a_body_is_logged_with_its_task(caplog):
+    run = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "[1]", "")  # noqa: E731
+    assert TicketEngine(engine_cfg(), run=run).task("fa-x-1") is None
+    assert any("fa-x-1" in r.getMessage() and "exit 1" in r.getMessage() for r in caplog.records)

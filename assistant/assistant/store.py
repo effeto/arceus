@@ -91,6 +91,12 @@ CREATE TABLE IF NOT EXISTS investigations (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS investigations_by_conversation ON investigations(conversation_id, id);
+-- Engine tasks no draft or investigation follows any more (timed out, put aside) that the engine has not yet said
+-- are over: while one is here nothing new starts in the engine's one workspace (App.ticket_step).
+CREATE TABLE IF NOT EXISTS engine_held (
+    task_id TEXT PRIMARY KEY,
+    since REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS memory_notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     text TEXT NOT NULL,
@@ -620,10 +626,27 @@ class Store:
                              (key, url, tagged, board, who, time.time(), draft_id))
 
     def dismiss_draft(self, draft_id: int, who: str) -> bool:
+        """Put aside. A draft put aside while the engine still checks it leaves its task held (engine_held)."""
         with self._lock:
+            row = self._db.execute("SELECT state, prep_task FROM drafts WHERE id=?", (draft_id,)).fetchone()
             n = self._db.execute("UPDATE drafts SET state='dismissed', acted_by=?, acted_at=? "
                                  "WHERE id=? AND state IN ('draft','preparing')", (who, time.time(), draft_id)).rowcount
+            if n == 1 and row and row[0] == "preparing" and row[1]:
+                self._db.execute("INSERT OR IGNORE INTO engine_held (task_id, since) VALUES (?, ?)",
+                                 (row[1], time.time()))
         return n == 1
+
+    def hold_engine_task(self, task_id: str) -> None:
+        """An engine task left behind before the engine said it is over: new starts wait for it."""
+        with self._lock:
+            self._db.execute("INSERT OR IGNORE INTO engine_held (task_id, since) VALUES (?, ?)", (task_id, time.time()))
+
+    def engine_held(self) -> list[str]:
+        return [r[0] for r in self._db.execute("SELECT task_id FROM engine_held ORDER BY since")]
+
+    def release_engine_task(self, task_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM engine_held WHERE task_id=?", (task_id,))
 
     def reset_stuck_drafts(self) -> list[Draft]:
         """A restart in the middle of creating: the ticket may or may not exist. Back to a draft, saying so."""

@@ -33,13 +33,21 @@ from assistant import files
 from assistant.factory import FactoryPolicy
 from assistant.brain import BrainConfig, run_turn
 from assistant.store import Attachment, Conversation, Draft, Message, Store
-from assistant.ticket_engine import SETTLED, EngineError, Said, TicketEngine, TicketEngineConfig, task_text
+from assistant.ticket_engine import (SETTLED, EngineError, EngineUnreachable, Said, TicketEngine, TicketEngineConfig,
+                                     task_text)
 from assistant.youtrack import Client, YouTrackConfig, YouTrackError, marks, strip_footer
 from assistant.slack import SlackBridge, SlackConfig
 from assistant.status import Status
 from assistant.status import outcome as status_outcome
 
 log = logging.getLogger("assistant.server")
+
+
+def _log_turn_error(where: str, ev) -> None:
+    """A turn that ended in an error the chat shows: the log gets where, the detail and the exception behind it."""
+    data = ev.data or {}
+    log.error("%s ended in an error: %s (%s)", where, ev.text, data.get("detail") or "no detail",
+              exc_info=data.get("exc"))
 
 HERE = Path(__file__).resolve().parent
 QUIET_NOTE = ("[This is a shared Slack thread, and in these messages nobody tagged you or called you by name. People here "
@@ -465,6 +473,7 @@ class App:
                     self._release(cid, turn)
                     turn.publish({"type": "done", "message": msg.public()})
                 elif ev.kind == "error":
+                    _log_turn_error(f"answering in conversation {cid}", ev)
                     msg = self._with_drafts(self.store.add_message(cid, "system", ev.text, meta={
                         "error": True, "partial": turn.shown, **covered}))
                     self._release(cid, turn)
@@ -853,8 +862,10 @@ class App:
         for inv in self.store.investigations_in("running"):
             if inv.prep_task:
                 self._isolated(self._poll_investigation, inv, "investigation", inv.prep_task)
+        for task_id in self.store.engine_held():
+            self._isolated(self._release_if_over, task_id, "held engine task", task_id)
         if any(d.prep_task for d in self.store.preparing()) or \
-                any(i.prep_task for i in self.store.investigations_in("running")):
+                any(i.prep_task for i in self.store.investigations_in("running")) or self.store.engine_held():
             return
         waiting = [(d.created_at, "draft", d) for d in self.store.preparing() if not d.prep_task and d.message_id]
         waiting += [(i.created_at, "investigation", i) for i in self.store.investigations_in("running")
@@ -882,6 +893,15 @@ class App:
         if got != "busy":
             self.store.prep_started_as(nxt.id, task_id)
 
+    def _release_if_over(self, task_id: str) -> None:
+        """A task nobody follows any more holds the workspace until the engine has no record of it or says it is over."""
+        if self.engine is None:
+            self.store.release_engine_task(task_id)
+            return
+        task = self.engine.task(task_id)  # EngineUnreachable: still held
+        if task is None or task.get("state") in SETTLED or task.get("attempt_live") is False:
+            self.store.release_engine_task(task_id)
+
     @staticmethod
     def _isolated(poll, item, what: str, task_id: str) -> None:
         """One engine task's poll: whatever goes wrong in it is logged with its id and leaves the others to be read.
@@ -889,7 +909,7 @@ class App:
         try:
             poll(item)
         except Exception:  # noqa: BLE001 - one task's bad answer must not hide the others
-            log.exception("polling %s %s (engine task %s) failed", what, item.id, task_id)
+            log.exception("polling %s %s (engine task %s) failed", what, getattr(item, "id", item), task_id)
 
     def _conversation_for(self, conversation_id: str, upto: int) -> list[Said]:
         """This conversation only, up to a message: its words and its own attachments."""
@@ -916,6 +936,7 @@ class App:
     def _poll_investigation(self, inv) -> None:
         assert self.engine is not None and inv.prep_task
         if time.time() - (inv.prep_started or time.time()) > self.s.ticket_engine.timeout_s:
+            self.store.hold_engine_task(inv.prep_task)  # the engine may still be at it: nothing new starts meanwhile
             self.store.investigation_failed(inv.id, f"the investigation didn't finish within {self.s.ticket_engine.timeout_s // 60} min")
             return
         task = self.engine.task(inv.prep_task)
@@ -928,6 +949,8 @@ class App:
             return
         try:
             report, checked, notes = self.engine.report(inv.prep_task, task)
+        except EngineUnreachable:
+            raise  # not known yet: logged with the task, read again on the next poll
         except EngineError as e:
             self.store.investigation_failed(inv.id, str(e))
             return
@@ -987,12 +1010,13 @@ class App:
                     self._release(cid, turn)
                     turn.publish({"type": "done", "message": msg.public()})
                 elif ev.kind == "error":
+                    _log_turn_error(f"telling investigation {inv.id} in conversation {cid}", ev)
                     self.store.investigation_tell_failed(inv.id, ev.text)
                     msg = self.store.add_message(cid, "system", ev.text, meta={"error": True, "investigation": inv.id})
                     self._release(cid, turn)
                     turn.publish({"type": "error", "message": msg.public()})
         except Exception as e:  # noqa: BLE001 - the chat must hear about anything that went wrong
-            log.exception("telling investigation %s failed", inv.id)
+            log.exception("telling investigation %s in conversation %s failed", inv.id, cid)
             self.store.investigation_tell_failed(inv.id, type(e).__name__)
             msg = self.store.add_message(cid, "system", f"Internal assistant error: {type(e).__name__}.",
                                          meta={"error": True, "investigation": inv.id})
@@ -1005,6 +1029,7 @@ class App:
     def _poll_ticket(self, d: Draft) -> None:
         assert self.engine is not None and d.prep_task
         if time.time() - (d.prep_started or time.time()) > self.s.ticket_engine.timeout_s:
+            self.store.hold_engine_task(d.prep_task)  # the engine may still be at it: nothing new starts meanwhile
             self.store.prep_finished(d.id, "unchecked", f"the check didn't finish within {self.s.ticket_engine.timeout_s // 60} min")
             return
         task = self.engine.task(d.prep_task)
@@ -1018,6 +1043,8 @@ class App:
             return
         try:
             got = self.engine.result(d.prep_task, task)
+        except EngineUnreachable:
+            raise  # not known yet: logged with the task, read again on the next poll
         except EngineError as e:
             self.store.prep_finished(d.id, "unchecked", str(e))
             return
@@ -1056,9 +1083,13 @@ class App:
             return 503, self.store.draft(d.id).public()
         if not self.store.claim_draft(d.id):
             return 409, {"error": "This ticket is already being created or the draft was dismissed."}
-        # The version the claim locked: the draft may have been edited since the caller read it (a Slack press waits
-        # on Slack before it gets here), and no edit lands once it is `creating`.
-        d = self.store.draft(d.id)
+        # `d` is the draft as it was when the button was pressed; no edit lands once it is `creating`. One saved in
+        # between (a Slack press waits on Slack before it gets here) is text the person who pressed never saw.
+        now = self.store.draft(d.id)
+        if (now.kind, now.summary, now.description) != (d.kind, d.summary, d.description):
+            self.store.draft_failed(d.id, "The draft was changed after the button was pressed. Check it and press "
+                                          "again.")
+            return 409, {"error": "The draft was changed after you pressed the button. Check it and press again."}
         footer = (f"\n\n---\nCreated by the factory assistant from a conversation with {who}"
                   f"{' (' + self.s.project + ')' if self.s.project else ''}. Draft label: {draft_mark(d)}.")
         try:

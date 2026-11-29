@@ -144,7 +144,7 @@ async def run_turn(cfg: BrainConfig, prompt: str, session: str | None, new_sessi
     try:
         env = codex_env(cfg)
     except NoKey as e:
-        yield Event("error", NO_KEY, data={"detail": str(e), "num_turns": None})
+        yield Event("error", NO_KEY, data={"detail": str(e), "num_turns": None, "exc": e})
         return
     instructions = cfg.prompt_file.read_text() if cfg.prompt_file.is_file() else ""
     cmd = command(cfg, session, mcp, instructions)
@@ -155,7 +155,7 @@ async def run_turn(cfg: BrainConfig, prompt: str, session: str | None, new_sessi
             stderr=asyncio.subprocess.PIPE, limit=16 * 1024 * 1024, start_new_session=True)
     except OSError as e:
         yield Event("error", "The assistant can't start Codex on the server right now. The factory administrator "
-                             "needs to fix this.", data={"detail": str(e)})
+                             "needs to fix this.", data={"detail": str(e), "exc": e})
         return
     assert proc.stdin and proc.stdout and proc.stderr
     stderr_task = asyncio.create_task(proc.stderr.read())
@@ -179,10 +179,11 @@ async def run_turn(cfg: BrainConfig, prompt: str, session: str | None, new_sessi
                         finished = True
                     yield ev
             await proc.wait()
-    except TimeoutError:
+    except TimeoutError as e:
         await stop(proc)
         if not finished:
-            yield Event("error", f"Codex didn't answer within {cfg.timeout_s // 60} min, the reply was cut off.")
+            yield Event("error", f"Codex didn't answer within {cfg.timeout_s // 60} min, the reply was cut off.",
+                        data={"exc": e})
         return
     finally:
         if proc.returncode is None:

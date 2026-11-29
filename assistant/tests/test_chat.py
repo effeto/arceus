@@ -346,3 +346,19 @@ def test_timeout_covers_a_claude_that_never_reads(tmp_path):
     evs = asyncio.run(go())
     assert time.time() - started < 10
     assert evs[-1].kind == "error" and "didn't answer" in evs[-1].text
+
+
+def test_claude_cut_off_mid_answer_is_logged_with_the_conversation_and_the_timeout(tmp_path, caplog):
+    fake = tmp_path / "claude"
+    fake.write_text("#!/bin/sh\necho '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}'\nsleep 30\n")
+    fake.chmod(0o755)
+    s = cfg(tmp_path)
+    s.brain = BrainConfig(claude_bin=str(fake), workdir=tmp_path, prompt_file=s.brain.prompt_file,
+                          settings_file=tmp_path / "s.json", timeout_s=1, **keyed(tmp_path))
+    with TestClient(server.build(s)) as client:
+        cid = client.post("/assistant/api/conversations", headers=H).json()["id"]
+        client.post(f"/assistant/api/conversations/{cid}/messages", headers=H, json={"text": "hi"})
+        conv = wait_idle(client, cid, timeout=10)
+        assert "didn't answer within" in conv["messages"][-1]["text"]
+    [rec] = [r for r in caplog.records if cid in r.getMessage()]
+    assert "ended in an error" in rec.getMessage() and isinstance(rec.exc_info[1], TimeoutError)

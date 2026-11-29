@@ -45,6 +45,10 @@ class EngineError(Exception):
     """The engine could not take or finish the ticket; the words are for the person reading the draft."""
 
 
+class EngineUnreachable(EngineError):
+    """The bridge did not answer (it could not run, or timed out): nothing is known, so it is asked again."""
+
+
 @dataclass
 class Prepared:
     summary: str
@@ -62,8 +66,8 @@ class TicketEngine:
         try:
             return self._run([*self.cfg.bridge, *args], capture_output=True, text=True, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as e:
-            log.warning("fa-ticket-engine %s: %s", args[:1], e)
-            raise EngineError("the check is not answering right now") from e
+            log.warning("fa-ticket-engine %s: %s", args[:2], e)
+            raise EngineUnreachable("the check is not answering right now") from e
 
     def ready(self) -> None:
         """Signed in to Claude and Codex, by the engine's own doctor; read again every few minutes."""
@@ -115,7 +119,9 @@ class TicketEngine:
 
     def task(self, task_id: str) -> dict | None:
         r = self._call("show", task_id)
-        if r.returncode != 0:
+        if r.returncode != 0:  # the engine has no readable record of it
+            log.warning("fa-ticket-engine show %s: exit %s: %s", task_id, r.returncode,
+                        (r.stderr or r.stdout or "").strip()[:300])
             return None
         try:
             got = json.loads(r.stdout)
