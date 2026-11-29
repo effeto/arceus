@@ -55,8 +55,8 @@ browser ─https─▶ console nginx ─ /assistant/ ─▶ auth_request /_conso
   under it. When the engine cannot (no sign-in, Codex away, nothing written, session lost, over `timeout`) her brief
   stays, `checked: unchecked`, with the reason. A check given up on (over `timeout`, or its draft dismissed) still
   holds the engine until the engine says it is over or has no such task, so nothing new refreshes the code under it; an
-  answer that cannot be read (a failed `show`, an `artifact` that fails to read) is asked again, never taken as one. Measured: about 2 minutes; Codex caught decisions she had attributed to
-  the manager. The engine runs as its own Linux user (`ENGINE_USER`) that cannot read the assistant's database, tokens
+  answer that cannot be read (a failed `show`, an `artifact` that fails to read) is asked again, never taken as one.
+  The engine runs as its own Linux user (`ENGINE_USER`) that cannot read the assistant's database, tokens
   or the factory's secrets; it has a copy of the code mirror that root refreshes before every ticket. The assistant
   reaches it only through `/usr/local/bin/fa-ticket-engine` (`sudo -n`; `assistant.ticket_engine.bridge`). Setup:
   `ENGINE_USER=… PROJECT=… ASSISTANT_NAME=… ASSISTANT_USER=… MIRROR=… deploy/ticket-engine/setup.sh` (the engine user,

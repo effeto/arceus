@@ -100,27 +100,27 @@ bulava:
 
 `config.yaml` is the only place these are set. The runner starts the engine with `NIGHT_SHIFT_SETTINGS=off`, so `~/.config/night-shift/config.json` is not read, and it drops these four names from `bulava.env`. A task keeps the settings it started with: the engine saves them in its `run-env`, and follow-ups, `/continue` and resumes after a limit read them back from there. A change takes effect for the next task after `sudo systemctl restart runner`. If a model or depth is set and the installed engine does not take these variables, `check` shows `FAIL` on `config.models` and `live` does not start.
 
-Each `task_dispatched` event in `events.jsonl` records what was asked for. What actually ran is in the CLIs' transcripts. This reads them and groups the sessions by ticket, and it also works for tasks that ran before these keys existed:
+Each `task_dispatched` event in `events.jsonl` records what was asked for. What actually ran is in the CLIs' transcripts. This script reads those transcripts and groups the sessions by ticket, whether or not the task's events name a model:
 
 ```bash
 /opt/arceus-runner/venv/bin/python -I ~/arceus/setup/checks/model-history.py            # per ticket: model·depth, share of answers
 /opt/arceus-runner/venv/bin/python -I ~/arceus/setup/checks/model-history.py --sessions --since 2026-10-01
 ```
 
-`?` means the CLI recorded no depth (older Claude Code versions do not write `effort`). Treat it as unknown, not as the default.
+`?` means the transcript records no depth. Treat it as unknown, not as the default.
 
 ## Watching it: Grafana
 
-With the web console on, Grafana is its **Monitoring** (`/grafana/`), behind its sign-in ([docs/console.md](../docs/console.md)). Without it, Grafana, Prometheus and Loki listen on 127.0.0.1 only. Open them, and the reports of test runs, architecture reviews and triage runs, through an SSH tunnel:
+With the web console on, Grafana is its **Monitoring** (`/grafana/`) and the reports are its pages, behind its sign-in ([docs/console.md](../docs/console.md)). Without it, Grafana, Prometheus, Loki and the report pages listen on 127.0.0.1 only. Open them through an SSH tunnel:
 
 ```bash
-ssh -L 3000:127.0.0.1:3000 <user>@<vm>        # then http://localhost:3000
-ssh -L 3000:127.0.0.1:3000 -L 3300:127.0.0.1:3300 <user>@<vm>   # with the test runs' reports (qa) too
-ssh -L 3000:127.0.0.1:3000 -L 3301:127.0.0.1:3301 <user>@<vm>   # with the architecture reviews (architect) too
-ssh -L 3000:127.0.0.1:3000 -L 3302:127.0.0.1:3302 <user>@<vm>   # with the triage runs' reports (secops) too
+ssh -L 3000:127.0.0.1:3000 <user>@<vm>                          # Grafana: http://localhost:3000
+ssh -L 3000:127.0.0.1:3000 -L 3300:127.0.0.1:3300 <user>@<vm>   # test runs (qa) too: http://localhost:3300/
+ssh -L 3000:127.0.0.1:3000 -L 3301:127.0.0.1:3301 <user>@<vm>   # architecture reviews (architect) too: http://localhost:3301/
+ssh -L 3000:127.0.0.1:3000 -L 3302:127.0.0.1:3302 <user>@<vm>   # triage runs (secops) too: http://localhost:3302/
 ```
 
-Viewing needs no login. The admin password is in `~/arceus/data/grafana-admin-password`. There are three dashboards in the **Arceus** folder:
+With the console off, viewing Grafana through the tunnel needs no login. With the console on, Grafana's anonymous viewing is off: the tunnel still reaches it, and only its admin password signs in there. The admin password is in `~/arceus/data/grafana-admin-password`. There are three dashboards in the **Arceus** folder:
 
 - **Arceus · now** (the home page): whether the agent is working and on what engine step, the queue, whether new work is taken, the tracker and the code host, subscription usage, health checks and the latest events.
 - **Arceus · tasks**: tasks taken, MRs opened, outcomes per day, why tasks failed, every ticket's timeline.

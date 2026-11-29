@@ -130,9 +130,11 @@ research, and people's merge requests it was asked to review. A ticket opens at 
   whole factory's, never this task's spend), opening merge requests, waiting for an answer on the ticket, held by
   the security screen, waiting for people to merge, failed (with the reason, and until when `/continue` resumes it),
   stopped, done.
-- **The agent's question**, whole, with its options, beside a link to the ticket where it is answered.
+- **The agent's question**, whole, with its options, beside a link to the ticket where it is answered. A question
+  kept only in part (its first 1500 characters) says the ticket has the rest.
 - **Now:** the engine's step and since when, when the agent last wrote anything, and whether the runner answers.
-- **Limits:** the time left to answer before `needs_input_fail_after`, and the review rounds and CI repairs used
+- **Limits:** the time left to answer before `needs_input_fail_after` ("no deadline" for the agent's conclusion
+  that nothing needs changing, which waits until the ticket is closed or someone replies), and the review rounds and CI repairs used
   against their limits, as the runner counts them with the `config.yaml` it started with.
 - **Progress:** the attempt's story as the ticket's Progress section tells it
   ([task-lifecycle.md](task-lifecycle.md#following-the-task)). An agent that has written nothing for longer than
@@ -151,8 +153,8 @@ acts: answers, `/continue` and security decisions stay on the ticket.
 **Test runs** lists the test scenarios ([qa.md](qa.md)) with their schedule in words and when each is next due, and
 below them every run, newest first. People with the QA role and admins make, rename, reschedule and delete
 scenarios, edit each scenario's instructions (which nobody else can open, since they hold the test accounts), and
-start and stop runs. A save over a scenario someone changed since the page was opened is refused, with the
-difference shown.
+start and stop runs. A save of a scenario's name or schedule over one someone changed since the page was opened is
+refused: the page shows the name and schedule saved now and keeps the person's own changes in the form.
 
 A queued or running run opens at `/qa/<n>/` as where it is: what it waits for, or its step, the agent's activity,
 the time it has run, when its agent stops testing and its time limit, and its test plan as the runner last counted
@@ -202,6 +204,11 @@ A file the editor cannot hold (a symbolic link, over 1 MB) is edited on the serv
 is seen read-only: keep the edited ones in the data folder, as the defaults do. The server's notes
 (`config/agent-notes.md`) are shown, never edited: they change through Arceus' own review.
 
+Older addresses lead to the current pages: `/qa/instructions/` to the first scenario's instructions, `/instructions/`
+to the project's notes in Settings (or home for whoever does not see Settings), and `/instructions/project-notes/`
+and `/instructions/secops/` to the project's notes and the triage notes, keeping a version's link and a form's
+save.
+
 ## Settings
 
 **Settings** is `config.yaml` as a form, a page per section, with every setting of the runner's schema at its
@@ -247,46 +254,25 @@ admins change it.
 
 ## Operations
 
-**Operations** restarts the runner and the engine and runs setup. The console has no root on the machine, so it
-does not do these itself. It writes a request into `~/arceus/data/console/ops/requests`, and the host does the
-rest (`runner/src/arceus_runner/console/hostops.py`):
-
-- `arceus-ops.path` wakes `arceus-ops.service` (root) for each request. The service reads the request without
-  following links, checks it against its fixed list (restart the runner, restart the engine when idle, the setup
-  check, setup), records it in its own ledger (`/var/lib/arceus/ops`, root's) and starts it as a transient unit
-  `arceus-op-<id>`. The unit outlives the console, so setup can rebuild the console's container while it runs.
-- One operation at a time. A request while one is under way is recorded as refused, with the reason.
-- `arceus-ops-tick.timer`, every 20 seconds from boot: an operation whose unit is gone without a result (a reboot,
-  a killed process) is marked **interrupted**. It never becomes a success and is never run again. The timer also
-  writes the services' state for the page. When nothing has written it for 90 seconds, the page says the
-  executor is not answering and starts nothing.
-- Root writes the copy the console reads (`console/ops/runs`) without following any link: the data folder is
-  writable by the console's user, and a planted link must not make root write elsewhere.
+**Operations** restarts the runner and the engine and runs setup. The console has no root, so it writes a request
+and a root service on the host (`arceus-ops`) checks it against a fixed list and runs it. Operators restart the
+runner and the engine and run the setup check; only admins run setup. One operation at a time: a request while one
+is under way is refused, with the reason. When the host's executor has not reported for 90 seconds, the page says
+it is not answering and starts nothing.
 
 Before an operation, the page names the services it touches and the work under way. Afterwards the operation's
-page shows its state and output as they come, its result and the service's health after it. It follows the
-host's record, so a reload or a restart of the console loses nothing. Operators restart the runner and the
-engine and run the setup check. Only admins run setup.
+page shows its state and output as they come, its result and the service's health after it; a reload or a restart
+of the console loses nothing, and setup can rebuild the console while it runs. An operation cut off without a
+result (a reboot, a killed process) is shown as **interrupted**, never as a success, and is not run again.
 
-**Restart the engine when it is idle.** Restarting the engine ends its tasks' sessions, so the operation goes in
-steps:
-
-1. It asks the runner to start nothing new in the engine (`drain` in `runner_state`). The runner then takes no
-   new tickets, and any call to the engine (a dispatch, a follow-up, a code review, a test run, an architecture
-   review) answers busy, which every caller already treats as "try again later". The runner says it has seen the
-   request on its next pass.
-2. It waits for the engine's own running tasks to end, however long they take, and shows which ones it is waiting
-   for. A run that waits longer than its own timeout ends as such.
-3. It restarts `bulava-engine` and lifts the request, whatever the outcome.
-
-While it waits, it can be cancelled, which lifts the request as well. The operation's record keeps owing the
-lift until the runner's database confirms it is gone; if lifting fails (the database busy, the machine
-restarted mid-operation), every tick tries again. A lift only ever removes its own operation's request, never a
-newer one.
+**Restart the engine when it is idle.** Restarting the engine ends its tasks' sessions, so the operation first
+asks the runner to start nothing new in the engine: no new tickets, follow-ups, code reviews or runs, which wait
+and start later. It then waits for the engine's running tasks to end, however long they take, showing which ones,
+and restarts `bulava-engine`. While it waits it can be cancelled. Either way the runner takes work again
+afterwards, also when the machine restarted mid-operation.
 
 **Restart the runner** restarts it straight away. A task in work keeps going, since its session belongs to the
-engine. The operation counts as done once `runner.service` is active again and the runner has recorded that it
-started with `config.yaml` (Settings then shows whether that is the saved version).
+engine. The operation is done once the runner is up again and has recorded the `config.yaml` it started with.
 
 ## Grafana
 
@@ -295,8 +281,8 @@ before each request; without a session it sends them to the sign-in, and from th
 opened (its path; its time range starts over). Grafana gets the person's email in
 `X-WEBAUTH-USER`, as a Viewer, or an Admin for the console's admins, and makes their Grafana user on the first
 visit. nginx writes those headers from the console's answer over anything the browser sent, and Grafana takes
-them only from 127.0.0.1. With the console on, Grafana's anonymous viewing is off; the SSH tunnel still reaches
-it, and its admin password (`~/arceus/data/grafana-admin-password`) still signs in there.
+them only from 127.0.0.1. Reaching Grafana over an SSH tunnel instead is in
+[setup/README.md](../setup/README.md#watching-it-grafana).
 
 ## People and roles
 
