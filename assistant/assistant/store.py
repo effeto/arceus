@@ -685,9 +685,6 @@ class Store:
         found = self._attachments("id=?", (aid,))
         return found[0] if found else None
 
-    def pending_attachments(self) -> list[Attachment]:
-        return self._attachments("status='pending'", ())
-
     def finish_attachment(self, aid: str, status: str, kind: str, info: dict) -> None:
         with self._lock:
             self._db.execute("UPDATE attachments SET status=?, kind=?, info=? WHERE id=?",
@@ -801,11 +798,6 @@ class Store:
 
     def drafts_of(self, conv_id: str) -> list[Draft]:
         return self._drafts("conversation_id=?", (conv_id,))
-
-    def last_user_message(self, conv_id: str) -> Message | None:
-        row = self._db.execute("SELECT id FROM messages WHERE conversation_id=? AND role='user' ORDER BY id DESC "
-                               "LIMIT 1", (conv_id,)).fetchone()
-        return self.message(row["id"]) if row else None
 
     def add_escalation(self, conv_id: str, reason: str, requester: str | None, asked: str | None) -> int:
         with self._lock:
@@ -983,14 +975,6 @@ class Store:
         with self._lock:
             self._db.execute("UPDATE channel_backfill SET cursor=?, done=? WHERE channel=?",
                              (cursor, 0 if cursor else 1, channel))
-
-    def forgotten_since(self, since: float, audiences: list[str]) -> list[dict]:
-        if not audiences:
-            return []
-        rows = self._db.execute(f"SELECT * FROM memory_notes WHERE state='forgotten' AND forgotten_at>? AND audience "
-                                f"IN ({','.join('?' * len(audiences))}) ORDER BY forgotten_at LIMIT 20",
-                                (since, *audiences)).fetchall()
-        return [dict(r) for r in rows]
 
     def log_message(self, team: str, channel: str, ts: str, thread_ts: str | None, user: str | None,
                     text: str) -> bool:

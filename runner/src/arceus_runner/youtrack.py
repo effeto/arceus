@@ -10,7 +10,7 @@ without $top); the activity stream is paged with its cursor.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from urllib.parse import quote, urlsplit
 
@@ -31,6 +31,21 @@ class TagEvent:
     activity_id: str
     author: str
     timestamp: int  # ms since epoch, as YouTrack reports it
+
+
+def last_tag_setter(activities: Iterable[dict], tag: str) -> TagEvent | None:
+    """From an issue's tag changes, oldest first, the one that put `tag` on last; None when a later one took it off or
+    none put it on. The assistant reads its tickets' history with this too."""
+    last: TagEvent | None = None
+    for a in activities:
+        added = {t.get("name") for t in (a.get("added") or []) if isinstance(t, dict)}
+        removed = {t.get("name") for t in (a.get("removed") or []) if isinstance(t, dict)}
+        if tag in removed:
+            last = None
+        if tag in added:
+            last = TagEvent(activity_id=a.get("id") or "", author=(a.get("author") or {}).get("login") or "",
+                            timestamp=int(a.get("timestamp") or 0))
+    return last
 
 
 def query_value(v: str) -> str:
@@ -113,19 +128,7 @@ class YouTrack:
 
     def tag_setter(self, issue_id: str, tag: str) -> TagEvent | None:
         """Who put the tag on most recently. None if the tag is not on the issue per history."""
-        last: TagEvent | None = None
-        for a in self.tag_activities(issue_id):
-            added = {t.get("name") for t in (a.get("added") or []) if isinstance(t, dict)}
-            removed = {t.get("name") for t in (a.get("removed") or []) if isinstance(t, dict)}
-            if tag in removed:
-                last = None
-            if tag in added:
-                last = TagEvent(
-                    activity_id=a["id"],
-                    author=(a.get("author") or {}).get("login") or "",
-                    timestamp=int(a.get("timestamp") or 0),
-                )
-        return last
+        return last_tag_setter(self.tag_activities(issue_id), tag)
 
 
 @dataclass(frozen=True)

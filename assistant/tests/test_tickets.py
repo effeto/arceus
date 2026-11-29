@@ -7,7 +7,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from assistant import server, tools_mcp
+from assistant import desk, server, tools_mcp
 from assistant.brain import BrainConfig, Event, command
 from assistant.store import Store
 from assistant.youtrack import Client, YouTrackConfig, YouTrackError
@@ -347,7 +347,7 @@ def test_retry_after_restart_finds_the_ticket_already_made(tmp_path, monkeypatch
         app = client.app.state.app
         draft = app.store.draft(d["id"])
         fake.issues.append({"id": "2-55", "idReadable": "NWND-55",
-                            "description": f"description\n\nDraft label: {server.draft_mark(draft)}."})
+                            "description": f"description\n\nDraft label: {desk.draft_mark(draft)}."})
         r = client.post(f"/assistant/api/drafts/{d['id']}/create", headers=H)
         assert r.status_code == 201 and r.json()["issue_key"] == "NWND-55" and fake.created == 0
 
@@ -654,3 +654,13 @@ def test_an_edit_never_overwrites_a_change_made_since(tmp_path, monkeypatch):
         r = client.post(f"/assistant/api/drafts/{d.id}/create", headers=H)
         assert r.status_code == 502 and "was changed after" in r.json()["error"] and r.json()["state"] == "draft"
         assert fake.updates == 0 and fake.ticket7["description"] == "Someone has already added their own text here."
+
+
+def test_who_has_a_ticket_is_read_from_the_trackers_own_assignee_field(tmp_path):
+    from dataclasses import replace
+    from assistant.youtrack import summarize
+    issue = {"idReadable": "NWND-1", "summary": "x", "customFields": [
+        {"name": "Owner", "value": {"login": "dana"}}, {"name": "Assignee", "value": {"login": "someone-else"}}]}
+    owner = replace(yt_config(tmp_path), assignee_field="Owner")
+    assert summarize(issue, owner)["assignee"] == "dana"
+    assert summarize(issue, replace(owner, assignee_field=None))["assignee"] is None

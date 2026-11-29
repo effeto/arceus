@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from assistant import server, tools_mcp
+from assistant import server, tools_mcp, youtrack
 from assistant.brain import Event
 from assistant.store import Store
 from assistant.store import Attachment
@@ -29,6 +29,11 @@ The client wants to announce a webinar.
 - Time zone: Kyiv."""
 
 REVIEW_FAIL = "STATE: COMPLETE\nVERDICT: FAIL\n\n1. “There is no banner now” — production not checked."
+
+
+async def tell_now(app) -> None:
+    """Start the findings turns from the server's own event loop, as its loop does."""
+    app.tell_findings()
 
 
 class FakeBridge:
@@ -154,9 +159,9 @@ def chat(tmp_path, monkeypatch, bridge, engine=True):
     if engine:
         s.ticket_engine = engine_cfg()
     fake_yt = FakeYouTrack()
-    real = server.Client.__init__
+    real = youtrack.Client.__init__
     import httpx
-    monkeypatch.setattr(server.Client, "__init__", lambda self, c, transport=None:
+    monkeypatch.setattr(youtrack.Client, "__init__", lambda self, c, transport=None:
                         real(self, c, httpx.MockTransport(fake_yt)))
     monkeypatch.setattr(server, "TicketEngine", lambda c: TicketEngine(c, run=bridge))
 
@@ -497,7 +502,7 @@ def drive(client, app, until, timeout=5.0):
     while time.time() < end:
         app.ticket_step()
         client.portal.call(lambda: anyio.sleep(0))
-        client.portal.call(app._tell_all_now)
+        client.portal.call(tell_now, app)
         client.portal.call(lambda: anyio.sleep(0.05))
         if until():
             return
@@ -574,7 +579,7 @@ def test_she_waits_while_someone_is_talking_and_tickets_and_inquiries_share_the_
         app.ticket_step()
         assert app.store.investigation(inv.id).state == "found"
         app.turns[cid] = server.Turn()
-        client.portal.call(app._tell_all_now)
+        client.portal.call(tell_now, app)
         assert app.store.investigation(inv.id).state == "found" and not prompts
         del app.turns[cid]
         drive(client, app, lambda: app.store.investigation(inv.id).state == "told")
@@ -627,7 +632,7 @@ def test_a_failed_telling_keeps_the_finding_and_retry_tells_it(tmp_path, monkeyp
         n = len(prompts)
         for _ in range(3):
             app.ticket_step()
-            client.portal.call(app._tell_all_now)
+            client.portal.call(tell_now, app)
         assert len(prompts) == n
         r = client.post(f"/assistant/api/conversations/{cid}/retry", headers=H)
         assert r.status_code == 202

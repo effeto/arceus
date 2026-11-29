@@ -1005,7 +1005,7 @@ class SlackBridge:
                                                               "conversation can press this button.")
                 continue
             if act["action_id"] == "fa_create":
-                code, body = await self.app.make_ticket(d, p.email)
+                code, body = await self.app.tickets.make(d, p.email)
                 if code in (403, 409) and channel:
                     await self._note(channel, {"user": user}, body.get("error", ""))
             else:

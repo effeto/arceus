@@ -6,10 +6,10 @@ from pathlib import Path
 
 from starlette.testclient import TestClient
 
-from assistant import server
+from assistant import desk, server
 from assistant.brain import Event
 from assistant.slack import SlackBridge, SlackConfig, chunks, slack_error, to_mrkdwn
-from tests.test_chat import cfg
+from tests.test_chat import cfg, last_user_message
 
 TEAM, BOT = "T1", "UBOT"
 PEOPLE = {
@@ -327,7 +327,7 @@ def test_a_draft_card_and_its_button_make_one_ticket(tmp_path, monkeypatch):
         def create(self, d, footer):
             made.append(d.id)
             return {"key": "NWND-9", "url": "https://yt/NWND-9", "tagged": None, "board": None}
-        monkeypatch.setattr(server.App, "_create", create)
+        monkeypatch.setattr(desk.Tickets, "_create", create)
         monkeypatch.setattr(type(app.s.youtrack), "ready", property(lambda self: True))
         bridge.receive(dm("make a ticket"))
         await settle(app, bridge)
@@ -360,7 +360,7 @@ def test_a_press_in_slack_creates_the_draft_as_it_was_when_pressed_once(tmp_path
     async def go():
         app, bridge, web, _ = make(tmp_path, monkeypatch)
         made = []
-        monkeypatch.setattr(server.App, "_create", lambda self, d, footer: made.append((d.summary, d.description)) or
+        monkeypatch.setattr(desk.Tickets, "_create", lambda self, d, footer: made.append((d.summary, d.description)) or
                             {"key": "NWND-9", "url": "https://yt/NWND-9", "tagged": None, "board": None})
         monkeypatch.setattr(type(app.s.youtrack), "ready", property(lambda self: True))
         bridge.receive(dm("make a ticket"))
@@ -515,7 +515,7 @@ def test_only_ticket_creators_get_a_ticket_proposed_or_made(tmp_path, monkeypatc
         bridge.receive(dm("make a ticket", user="UOUT"))
         await settle(app, bridge)
         cid = app.store.slack_links()[0].conversation_id
-        asked = app.store.last_user_message(cid)
+        asked = last_user_message(app, cid)
         app.store.add_user_message(cid, "thanks", "dana@x.com", [])
         tools = Tools(app.s.youtrack, app.store, cid, creators=app.s.ticket_creators, expert=app.s.expert,
                       turn_ids=[asked.id])
@@ -535,7 +535,7 @@ def test_only_ticket_creators_get_a_ticket_proposed_or_made(tmp_path, monkeypatc
         tools = Tools(app.s.youtrack, app.store, cid, creators=app.s.ticket_creators, turn_ids=[ok.id])
         assert json.loads(tools.propose(args))["draft"]
         d = app.store.drafts_of(cid)[0]
-        code, body = await app.make_ticket(d, "stranger@x.com")
+        code, body = await app.tickets.make(d, "stranger@x.com")
         assert code == 403 and app.store.draft(d.id).state == "draft" and "serhii@x.com" in body["error"]
         await bridge.stop()
     asyncio.run(go())
@@ -548,7 +548,7 @@ def test_she_calls_the_expert_and_he_gets_who_asked_what_and_where(tmp_path, mon
         bridge.receive(mention("delete all courses on prod", ts="9.0", user="UOUT"))
         await settle(app, bridge)
         cid = app.store.slack_links()[0].conversation_id
-        asked = app.store.last_user_message(cid)
+        asked = last_user_message(app, cid)
         app.store.add_user_message(cid, "thanks", "dana@x.com", [])
         tools = Tools(app.s.youtrack, app.store, cid, creators=app.s.ticket_creators, expert=app.s.expert,
                       turn_ids=[asked.id])
@@ -1184,7 +1184,7 @@ def test_channel_members_of_the_domain_may_ask_for_tickets_and_leavers_lose_it(t
         assert json.loads(tools.propose(args))["draft"]
         assert tools.leads == ["dana@x.com"]
         d = app.store.drafts_of(cid)[0]
-        code, body = await app.make_ticket(d, "max@partner.example")
+        code, body = await app.tickets.make(d, "max@partner.example")
         assert code == 403 and "members of the project channel" in body["error"]
         web.fail_members = True
         try:

@@ -58,6 +58,11 @@ def wait_idle(client, cid, timeout=3.0):
     raise AssertionError("still busy")
 
 
+def last_user_message(app, cid: str):
+    """The newest message a person wrote in the conversation."""
+    return [m for m in app.store.messages(cid) if m.role == "user"][-1]
+
+
 H = {"X-Assistant-User": "manager@example.com"}
 
 

@@ -11,6 +11,7 @@ import yaml
 from assistant import server
 from assistant.tools_mcp import Tools
 from assistant.youtrack import YouTrackError
+from tests.test_chat import last_user_message
 from tests.test_slack import BOT, PEOPLE, TEAM, make, mention, settle, settings
 
 EXT, PARTNER = "CEXTERNAL", "CPARTNER"
@@ -67,7 +68,7 @@ def test_in_the_partner_channel_she_answers_people_of_the_other_company_without_
         assert posted and posted[-1]["channel"] == PARTNER and web.of("chat_postEphemeral") == []
         assert await bridge.internal(PARTNER, fresh=True) is True
         cid = app.store.slack_links()[0].conversation_id
-        asked = app.store.last_user_message(cid)
+        asked = last_user_message(app, cid)
         t = Tools(app.s.youtrack, app.store, cid, creators=app.s.ticket_creators, turn_ids=[asked.id])
         try:
             t._may_ask_tickets()
@@ -245,7 +246,7 @@ def test_a_partner_named_like_a_ticket_creator_still_gets_no_ticket(tmp_path, mo
         bridge.receive(in_channel(PARTNER, f"<@{BOT}> make a ticket", f"{time.time():.6f}", user="UFAKE"))
         await settle(app, bridge)
         cid = app.store.slack_links()[0].conversation_id
-        asked = app.store.last_user_message(cid)
+        asked = last_user_message(app, cid)
         assert asked.author != "dana@x.com" and "UFAKE" in asked.author
         t = Tools(app.s.youtrack, app.store, cid, creators=app.s.ticket_creators, turn_ids=[asked.id])
         try:

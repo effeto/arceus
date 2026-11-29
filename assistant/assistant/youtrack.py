@@ -7,13 +7,14 @@ that file (session-settings.json denies the data folder).
 
 from __future__ import annotations
 
-import os
 import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
+from arceus_runner.youtrack import last_tag_setter
 
 from assistant import secrets
 
@@ -37,6 +38,7 @@ class YouTrackConfig:
     queue_tag: str = ""
     board: str = ""
     state_field: str = "State"
+    assignee_field: str | None = "Assignee"  # the tracker's (tracker.assignee_field); None: tickets have none
     queued_state: str = "To Do"
     type_field: str = "Type"
     types: dict[str, str] = field(default_factory=lambda: {"bug": "Bug", "feature": "Feature", "research": "Task"})
@@ -101,7 +103,8 @@ def summarize(issue: dict, cfg: YouTrackConfig) -> dict:
         if v:
             fields[f.get("name")] = v
     out = {"key": issue.get("idReadable"), "url": cfg.issue_url(issue.get("idReadable", "")),
-           "summary": issue.get("summary"), "state": fields.get("State"), "assignee": fields.get("Assignee"),
+           "summary": issue.get("summary"), "state": fields.get(cfg.state_field),
+           "assignee": fields.get(cfg.assignee_field) if cfg.assignee_field else None,
            "type": fields.get(cfg.type_field) if cfg.type_field else None,
            "tags": [t.get("name") for t in issue.get("tags") or []], "resolved": bool(issue.get("resolved"))}
     if issue.get("reporter"):
@@ -257,26 +260,27 @@ class Client:
             "fields": "id,idReadable,tags(id,name),customFields(name,value(name,login))"}).json()
         fields = {f.get("name"): f.get("value") for f in i.get("customFields") or []}
         state = (fields.get(self.cfg.state_field) or {}).get("name") or ""
-        assignee = (fields.get("Assignee") or {}).get("login") or ""
+        who = fields.get(self.cfg.assignee_field) if self.cfg.assignee_field else None
+        assignee = (who or {}).get("login") or ""
         return {"id": i["id"], "key": i["idReadable"], "state": state, "assignee": assignee,
                 "tags": {t["name"]: t["id"] for t in i.get("tags") or []}}
 
     def tag_setter(self, issue_id: str, tag: str) -> tuple[str, int] | None:
-        """Who put the tag on most recently and when (ms), by the ticket's history: exactly what the runner reads."""
-        last, cursor = None, None
+        """Who put the tag on most recently and when (ms), by the ticket's history, read as the runner reads it."""
+        last = last_tag_setter(self._tag_activities(issue_id), tag)
+        return (last.author, last.timestamp) if last else None
+
+    def _tag_activities(self, issue_id: str):
+        cursor = None
         while True:
             params = {"categories": "TagsCategory", "$top": 100,
-                      "fields": "afterCursor,hasAfter,activities(timestamp,author(login),added(name),removed(name))"}
+                      "fields": "afterCursor,hasAfter,activities(id,timestamp,author(login),added(name),removed(name))"}
             if cursor:
                 params["cursor"] = cursor
-            page = self._call("GET", f"/issues/{issue_id}/activitiesPage", params=params).json()
-            for a in page.get("activities") or []:
-                if tag in {t.get("name") for t in a.get("removed") or []}:
-                    last = None
-                if tag in {t.get("name") for t in a.get("added") or []}:
-                    last = ((a.get("author") or {}).get("login") or "", int(a.get("timestamp") or 0))
+            page = self._call("GET", f"/issues/{quote(issue_id)}/activitiesPage", params=params).json()
+            yield from page.get("activities") or []
             if not page.get("hasAfter") or not page.get("afterCursor"):
-                return last
+                return
             cursor = page["afterCursor"]
 
     def notes_from(self, issue_id: str, author: str, since_ms: int) -> list[str]:
