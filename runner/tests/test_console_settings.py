@@ -24,6 +24,8 @@ from tests.conftest import EXAMPLE  # noqa: E402
 from tests.test_console_auth import csrf_of, make_admin, signed_in  # noqa: E402
 from tests.test_console_qa import person  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("cheap_passwords")  # see conftest
+
 
 @pytest.fixture
 def w(tmp_path: Path):

@@ -218,7 +218,7 @@ user's crontab, and `sudo ./setup.sh`.
 
 ## Tests
 
-`assistant/.venv/bin/python -m pytest -q` from `assistant/` (part of `./verify.sh`). `deploy/live-check.sh` checks
+`.venv/bin/python -m pytest -q -n auto` from `assistant/` (part of `./verify.sh`). `deploy/live-check.sh` checks
 the deployed assistant on the VM end to end: the real Claude command's isolation (its own conversation's files only;
 not other conversations, the database or any CLAUDE.md) and a screenshot, a voice note, a Word file, a sheet and an
 e-mail asked about through the running service. It removes everything it creates.

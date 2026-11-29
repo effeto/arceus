@@ -114,19 +114,20 @@ def test_a_thread_codex_no_longer_has_is_rebuilt_like_a_lost_claude_session(tmp_
 
 
 def test_the_factorys_own_codex_sign_in_and_never_a_key(tmp_path, monkeypatch):
-    for k, v in {"PATH": "/usr/bin:/bin", "HOME": "/home/factory", "USER": "factory", "OPENAI_API_KEY": "sk-parent",
+    home = str(tmp_path / "factory")  # not under /home: an automount point on a Mac, seconds per process started
+    for k, v in {"PATH": "/usr/bin:/bin", "HOME": home, "USER": "factory", "OPENAI_API_KEY": "sk-parent",
                  "CODEX_API_KEY": "sk-parent-2", "SLACK_BOT_TOKEN": "xoxb-1"}.items():
         monkeypatch.setenv(k, v)
     turn(cfg(tmp_path, auth="subscription"))
     env = calls(tmp_path)[0]["env"]
-    assert env["HOME"] == "/home/factory"
+    assert env["HOME"] == home
     for gone in ("OPENAI_API_KEY", "CODEX_API_KEY", "SLACK_BOT_TOKEN", "ANTHROPIC_API_KEY"):
         assert gone not in env
 
 
 def test_an_openai_key_from_assistant_env_in_a_codex_home_of_its_own(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
-    monkeypatch.setenv("HOME", "/home/factory")
+    monkeypatch.setenv("HOME", str(tmp_path / "factory"))
     turn(cfg(tmp_path, auth="api_key"))
     env = calls(tmp_path)[0]["env"]
     assert env["CODEX_API_KEY"] == "sk-proj-openai-1" and env["CODEX_HOME"] == str(tmp_path / "codex-home/.codex")

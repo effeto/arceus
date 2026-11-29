@@ -29,7 +29,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString, LiteralScalarString
 
-from arceus_runner.config import Config, ConfigError, parse_config
+from arceus_runner.config import Config, ConfigError, load_yaml, parse_config
 
 # Sections of the form: the top-level keys of config.yaml, in the order the example file has them, plus `general`
 # for the two plain keys at the top.
@@ -525,7 +525,7 @@ _REMOVE = object()
 def _quoted(text: str):
     """A text value as YAML has to carry it so that PyYAML (the runner's loader) reads it back as this text."""
     try:
-        back = pyyaml.safe_load(text)
+        back = load_yaml(text)
     except pyyaml.YAMLError:
         back = None
     return text if isinstance(back, str) and back == text else DoubleQuotedScalarString(text)
@@ -562,7 +562,7 @@ def locked_changes(before: str, after: str) -> list[str]:
 
     def load(text):
         try:
-            return pyyaml.safe_load(text) or {}
+            return load_yaml(text) or {}
         except pyyaml.YAMLError:
             return None
     a, b = load(before), load(after)
@@ -639,7 +639,7 @@ def needs_setup(before: str, after: str, data_dir: Path | None = None) -> bool:
     """Whether the change between two texts touches what setup.sh reads: its own keys, or a folder the console
     reads moving out of what its container already sees."""
     try:
-        a, b = pyyaml.safe_load(before) or {}, pyyaml.safe_load(after) or {}
+        a, b = load_yaml(before) or {}, load_yaml(after) or {}
     except pyyaml.YAMLError:
         return True
 

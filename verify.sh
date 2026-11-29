@@ -30,7 +30,7 @@ step() {   # $1=what, then the command
 
 step "runner tests (Mac or wherever this runs)" bash -c 'cd runner && .venv/bin/pytest -q -n auto'
 step "assistant tests: the chat, Slack, tickets, memory, attachments and its settings" \
-  bash -c 'cd assistant && .venv/bin/python -m pytest -q'
+  bash -c 'cd assistant && .venv/bin/python -m pytest -q -n auto'
 step "setup: running services are enabled for good, so they come back after a reboot" \
   bash setup/tests/test-autostart.sh
 step "setup: the engine is swapped only when no attempt is live, whatever stale records say" \

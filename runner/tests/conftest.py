@@ -8,7 +8,7 @@ import httpx
 import pytest
 import yaml
 
-from arceus_runner.config import Config, Secrets
+from arceus_runner.config import Config, Secrets, load_yaml
 from arceus_runner.checks import Check
 from arceus_runner.integrations import build_code_host, build_tracker
 
@@ -19,7 +19,7 @@ GL_TOKEN = "glpat-secret-token-456"
 
 
 def example_raw() -> dict:
-    return yaml.safe_load(EXAMPLE.read_text())
+    return load_yaml(EXAMPLE.read_text())
 
 
 @pytest.fixture
@@ -82,9 +82,18 @@ def read_events(path: Path) -> list[dict]:
 def nothing_from_this_machine(monkeypatch):
     """The systemd units of the machine running the tests (a dev Mac, the sandbox) are not the ones
     these tests talk about."""
-    monkeypatch.setattr("arceus_runner.health.autostart", lambda: [])
+    machine_free(monkeypatch)
+
+
+def machine_free(mp: pytest.MonkeyPatch, tools: bool = False) -> None:
+    """What nothing_from_this_machine does, for a fixture wider than one test (it has no function's monkeypatch).
+    `tools`: also what the World tests' no_real_tools does."""
+    mp.setattr("arceus_runner.health.autostart", lambda: [])
     # Nor its free disk: a full CI runner or laptop would stop new tasks in tests that are not about it.
-    monkeypatch.setattr("arceus_runner.health.disk", lambda cfg: Check("disk_free", "ok", "50% free (100 GB)"))
+    mp.setattr("arceus_runner.health.disk", lambda cfg: Check("disk_free", "ok", "50% free (100 GB)"))
+    if tools:
+        mp.setattr("arceus_runner.health.shutil.which", lambda name: f"/usr/bin/{name}")
+        mp.setattr("arceus_runner.bulava._writable_by_us", lambda root: [])
 
 
 # What a brief or the screen tells the model names the project and the runner, never a team, a company or managers.
@@ -94,3 +103,11 @@ ORG_WORDS = re.compile(r"\b(?:team|teams|company|manager|managers|colleagues?)\b
 
 def org_words(text: str) -> list[str]:
     return ORG_WORDS.findall(text.replace('"security team test"', ""))
+
+
+@pytest.fixture
+def cheap_passwords(monkeypatch):
+    """Console page tests sign people in many times; the cost of a password is the sign-in tests' subject
+    (test_console_auth.py), not theirs. A stored hash names its own cost, so these still check passwords for real."""
+    from arceus_runner.console import store
+    monkeypatch.setattr(store, "SCRYPT_N", 2 ** 4)

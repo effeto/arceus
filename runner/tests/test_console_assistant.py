@@ -26,6 +26,8 @@ from tests.test_console_auth import csrf_of, make_admin, signed_in  # noqa: E402
 from tests.test_console_ops import FakeSystem  # noqa: E402
 from tests.test_console_qa import person  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("cheap_passwords")  # see conftest
+
 SENTINEL = "sk-ant-api03-SENTINEL-" + "x7Q2" * 6
 ME = pwd.getpwuid(os.getuid()).pw_name
 UNIT = f"arceus-assistant@{ME}"

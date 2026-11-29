@@ -732,11 +732,31 @@ def test_a_session_interrupted_while_a_later_part_is_reviewed_is_told_which_part
     assert len(resume) == 1 and f"`artifacts/{RID}/findings-2.txt`" in resume[0]["argv"][-1]
 
 
-def test_the_brief_tells_how_to_split_a_long_report(w):
+def test_the_brief_asks_for_a_plan_in_time_a_report_in_parts_and_evidence_of_the_platform_as_it_is(w):
+    """One dispatch, read for each thing the brief has to say."""
+    from datetime import timezone
+    from arceus_runner.qa import REPORT_CRITERIA
     queue(w)
     text = dispatches(w)[0]["argv"][-1]
+    # The time left and a plan first.
+    deadline = w.now.astimezone(timezone.utc) + w.cfg.qa.timeout
+    stop = deadline - min(timedelta(hours=1), w.cfg.qa.timeout / 4)
+    assert f"stopped at {deadline:%Y-%m-%d %H:%M} UTC" in text and f"Test until {stop:%H:%M} UTC" in text
+    assert f"{out_dir(w).resolve() / 'plan.md'}" in text and "covering every line is not required" in text
+    assert text.index("## Your time and your plan") < text.index("## How to test")
+    # A plan the runner can count.
+    assert "- [ ] Sign in with the test account" in text and "- [ok] Sign in with the test account" in text
+    assert "first line still marked `[ ]`" in text
+    # A long report in parts.
     assert "`findings-2.json`" in text and "under 40 KB" in text and "`\"findings_count\"`" in text
     assert "one part at a time" in text
+    # Evidence of the platform as it is; cases and the requirement asked for, never a reason to fail alone.
+    assert "Never change a page of the platform to take a picture of it" in text
+    assert "`about:blank`" in text and "raw request and response" in text
+    assert "own words" in REPORT_CRITERIA and "is no evidence" in REPORT_CRITERIA
+    assert "`cases`" in text and "`spec`" in text and "`group`" in text
+    assert "`cases`" in REPORT_CRITERIA and "`spec`" in REPORT_CRITERIA
+    assert "their absence alone is not grounds for FAIL" in " ".join(REPORT_CRITERIA.split())
 
 
 def test_without_instructions_nothing_is_dispatched_and_the_report_says_why(tmp_path):
@@ -1231,17 +1251,6 @@ def test_a_report_escapes_what_the_agent_wrote(tmp_path):
     assert "<script>alert" not in page and "&lt;script&gt;" in page and "<b>x</b>" not in page
 
 
-def test_the_brief_gives_the_time_left_and_asks_for_a_plan_first(w):
-    from datetime import timezone
-    queue(w)
-    text = dispatches(w)[0]["argv"][-1]
-    deadline = w.now.astimezone(timezone.utc) + w.cfg.qa.timeout
-    stop = deadline - min(timedelta(hours=1), w.cfg.qa.timeout / 4)
-    assert f"stopped at {deadline:%Y-%m-%d %H:%M} UTC" in text and f"Test until {stop:%H:%M} UTC" in text
-    assert f"{out_dir(w).resolve() / 'plan.md'}" in text and "covering every line is not required" in text
-    assert text.index("## Your time and your plan") < text.index("## How to test")
-
-
 def test_the_runs_times_are_fixed_when_it_is_prepared_and_the_brief_the_stop_and_the_record_agree(w):
     from datetime import datetime, timezone
     queue(w)
@@ -1286,13 +1295,6 @@ def test_a_run_prepared_before_runs_kept_their_times_is_stopped_by_its_start(w):
     w.now += timedelta(minutes=2)
     w.tick()
     assert w.store.run(RID).outcome == "unfinished"
-
-
-def test_the_brief_gives_the_plan_a_form_the_runner_can_count(w):
-    queue(w)
-    text = dispatches(w)[0]["argv"][-1]
-    assert "- [ ] Sign in with the test account" in text and "- [ok] Sign in with the test account" in text
-    assert "first line still marked `[ ]`" in text
 
 
 def write_plan(w: World, text: str) -> None:
@@ -1357,15 +1359,6 @@ def test_the_plan_is_read_as_the_agents_file_never_through_a_link_and_only_so_fa
     marks.write_text("- [x] done the GitHub way\n- [ ]\n* [OK] upper case\nok: not a line\n")
     p = plan_progress(marks)
     assert (p["total"], p["other"], p["ok"]) == (2, 1, 1)
-
-
-def test_the_brief_and_the_review_hold_evidence_to_the_platform_as_it_is(w):
-    from arceus_runner.qa import REPORT_CRITERIA
-    queue(w)
-    text = dispatches(w)[0]["argv"][-1]
-    assert "Never change a page of the platform to take a picture of it" in text
-    assert "`about:blank`" in text and "raw request and response" in text
-    assert "own words" in REPORT_CRITERIA and "is no evidence" in REPORT_CRITERIA
 
 
 def test_a_part_the_engine_would_not_read_again_says_so_once_with_its_objections_where_they_were(w):
@@ -1674,16 +1667,3 @@ def test_notes_are_listed_with_what_was_left_out():
     """
     __, body = qa_report.run_body(_qa_run_view(notes=["the check 'A' names finding 5"]), "acme", ZoneInfo("UTC"))
     assert "Left out of this report" in body and "the check &#x27;A&#x27; names finding 5" in body
-
-
-def test_the_brief_and_the_review_ask_for_cases_and_the_requirement(w):
-    """
-    Test that the brief asks for groups, cases and the requirement, and that the closing review does not fail a
-    report for lacking them alone.
-    """
-    from arceus_runner.qa import REPORT_CRITERIA
-    queue(w)
-    text = dispatches(w)[0]["argv"][-1]
-    assert "`cases`" in text and "`spec`" in text and "`group`" in text
-    assert "`cases`" in REPORT_CRITERIA and "`spec`" in REPORT_CRITERIA
-    assert "their absence alone is not grounds for FAIL" in " ".join(REPORT_CRITERIA.split())

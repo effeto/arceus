@@ -19,7 +19,7 @@ import pytest
 
 from arceus_runner import loop
 from arceus_runner.delivery import GATE_STOPPED
-from arceus_runner.config import Config
+from arceus_runner.config import Config, Secrets
 from arceus_runner.texts import PROJECT_NOTES_LIMIT, ProjectNotesError, project_notes
 from arceus_runner.db import ReviewStore as TaskStore
 from arceus_runner.engine import Engine
@@ -27,7 +27,7 @@ from arceus_runner.events import EventLog
 from arceus_runner.gitops import Git, GitAuth
 from arceus_runner.progress import task_key
 
-from .conftest import GL_TOKEN, FakeClock, example_raw, org_words, providers, read_events
+from .conftest import GL_TOKEN, YT_TOKEN, FakeClock, example_raw, machine_free, org_words, providers, read_events
 from .fakes import FakeGitLab, FakeScreen, FakeYouTrack
 
 FAKE_ENGINE = Path(__file__).with_name("fake_engine.py")
@@ -131,6 +131,14 @@ class World:
     def tick(self) -> None:
         self.runner.tick()
         self.clock.advance(600)
+        # A tick is 10 minutes, the engine's doctor interval (loop.DOCTOR_EVERY): left alone, every tick would run
+        # the doctor and both usage scripts, three processes the test does not ask for. It runs on the first tick;
+        # a test that changes what the doctor says calls doctor_due().
+        self.runner.next_due["doctor"] = max(self.runner.next_due["doctor"], self.clock() + 10 ** 9)
+
+    def doctor_due(self) -> None:
+        """The engine's doctor and usage are read again on the next tick."""
+        self.runner.next_due["doctor"] = 0.0
 
     def restart(self) -> None:
         self.store.close()
@@ -1133,7 +1141,7 @@ def test_no_new_work_while_claude_is_signed_out(w):
     take(w)
     assert w.calls("dispatch") == [] and w.runner.health["bulava.auth.claude"] == "fail"
     w.set_engine(lambda s: s.update(doctor=[{"name": "auth.claude", "status": "ok", "detail": "signed in"}]))
-    w.clock.advance(600)
+    w.doctor_due()
     w.tick()
     assert len(w.calls("dispatch")) == 1
 
@@ -2047,6 +2055,28 @@ UNREADABLE = ("[GATE] The review passed, but the state of /srv/ws/acme-platform 
               "shown to be what the reviewer read. Nothing is accepted.")
 
 
+@pytest.fixture(scope="module")
+def gate_stop(tmp_path_factory):
+    """A task the review gate parked for a person, once: each stop below is then read by the same code a tick reads it
+    with, from that task's receipt and run folder (test_a_stop_of_the_review_gate_reaches_the_ticket_as_it_was is the
+    whole way through, to the ticket)."""
+    with pytest.MonkeyPatch.context() as mp:
+        machine_free(mp, tools=True)
+        w = World(tmp_path_factory.mktemp("gate"), Secrets(tracker=YT_TOKEN, code_host=GL_TOKEN, slack=None))
+        _review_stopped(w, "")
+        d, task = w.runner.delivery, w.store.task("ACME-1")
+
+        def judge(review_why: str, note: str) -> tuple[str, str]:
+            (w.cfg.paths.bulava_state / "runs" / "run-9" / "reports" / "blocked.md").write_text(note)
+            show = d.engine.show("ACME-1")
+            receipt = show["receipt"] | {"review_why": review_why}
+            assert not d._review_asked(receipt, show["attempts"])  # a failure, not a question for people
+            return d._gate_stop(task, "needs-user", receipt, show["outcome"], show["attempts"])
+        yield judge
+        w.events.close()
+        w.store.close()
+
+
 @pytest.mark.parametrize("review_why,note,reason,shown,hidden", [
     ("reviewer unreachable 5x: рецензент (codex) зупинився з кодом 1 at /home/arceus/.codex", "",
      "the reviewer (Codex) could not be reached, so the work was not reviewed", [], ["зупинився", "/home/arceus"]),
@@ -2075,19 +2105,26 @@ UNREADABLE = ("[GATE] The review passed, but the state of /srv/ws/acme-platform 
      "the state of the work could not be read after the review, so nothing was published",
      ["Someone with access to the server should check", "/continue"], ["/srv/ws", "[GATE]", "acme-platform"]),
 ])
-def test_each_stop_of_the_review_gate_says_what_it_was(w, review_why, note, reason, shown, hidden):
+def test_each_stop_of_the_review_gate_says_what_it_was(gate_stop, review_why, note, reason, shown, hidden):
     """`needs-user` is many different stops of Bulava's gate; the ticket names the one the receipt names, with only
     what the runner picked out of `review_why` (tests/test_real_gate.py runs the same stops through the real gate)."""
-    _review_stopped(w, note)
-    w.set_engine(lambda s: s["tasks"]["ACME-1"]["receipt"].update(review_why=review_why))
+    got, details = gate_stop(review_why, note)
+    assert got == reason
+    assert all(x in details for x in shown), details
+    assert not any(x in details for x in hidden), details
+
+
+def test_a_stop_of_the_review_gate_reaches_the_ticket_as_it_was(w):
+    _review_stopped(w, "")
+    w.set_engine(lambda s: s["tasks"]["ACME-1"]["receipt"].update(review_why=STALLED_WHY))
     w.tick()
     task = w.store.task("ACME-1")
+    reason = "the review still found problems when its rounds ran out"
     assert task.state == "failed" and task.reason == reason
     text = "\n".join(w.bot_comments())
     assert f"could not take this ticket to a merge request: {reason}." in text
-    assert "Docs closed to everyone but a superuser." in text
-    assert all(x in text for x in shown), text
-    assert not any(x in text for x in hidden), text
+    assert "Docs closed to everyone but a superuser." in text and "- health.txt: no version in the answer" in text
+    assert "README" not in text and "T2:" not in text
     assert "agent-failed" in w.yt.issue_tags["2-1"] and w.gl.mrs == []
 
 

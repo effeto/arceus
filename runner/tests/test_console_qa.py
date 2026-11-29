@@ -23,6 +23,8 @@ from arceus_runner.workspace_run import report_address  # noqa: E402
 from tests.conftest import example_raw  # noqa: E402
 from tests.test_console_auth import PASSWORD, csrf_of, make_admin, post, signed_in  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("cheap_passwords")  # see conftest
+
 SHOT = "0123456789abcdef.png"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 

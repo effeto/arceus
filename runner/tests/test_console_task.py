@@ -31,6 +31,8 @@ from tests.conftest import example_raw  # noqa: E402
 from tests.test_console_auth import client, make_admin, signed_in  # noqa: E402
 from tests.test_console_qa import person  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("cheap_passwords")  # see conftest
+
 ISSUE = "https://youtrack.example.com/issue/"
 
 

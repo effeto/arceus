@@ -23,6 +23,8 @@ from tests.conftest import example_raw  # noqa: E402
 from tests.test_console_auth import csrf_of, make_admin, post, signed_in  # noqa: E402
 from tests.test_console_qa import person  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("cheap_passwords")  # see conftest
+
 FINDING = {"title": "Refunds retry with a wrapper of their own", "lens": "coherence", "kind": "violation",
            "rule": "AGENTS.md of billing: every outgoing call goes through http/client.py", "severity": "medium",
            "what": "refunds/retry.py retries on any exception", "risk": "A rejected refund is sent again",

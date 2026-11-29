@@ -15,6 +15,8 @@ import yaml
 from arceus_runner.console import hostops
 from arceus_runner.console.hostops import Host, Ledger
 
+pytestmark = pytest.mark.usefixtures("cheap_passwords")  # see conftest
+
 ID = "a" * 32
 ID2 = "b" * 32
 

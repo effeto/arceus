@@ -22,6 +22,8 @@ from tests.conftest import example_raw  # noqa: E402
 from tests.test_console_auth import client, make_admin, signed_in  # noqa: E402
 from tests.test_console_qa import person  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("cheap_passwords")  # see conftest
+
 SHA = "c0ffee" * 6
 CODE = f"https://gitlab.example.com/acme/acme-platform/-/blob/{SHA}/docker/Dockerfile#L2"
 SUMMARY = "The platform image pins `acme-imagelib==2.3.0` <b>unpatched</b>; the rest does not carry it."

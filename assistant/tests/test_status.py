@@ -69,9 +69,11 @@ def test_a_dropped_slack_connection_is_said_until_slacks_client_is_back(tmp_path
 
 def test_the_beat_checks_slack_and_keeps_the_status_fresh(tmp_path, monkeypatch):
     import asyncio
-    from assistant import server
+    from assistant import server, status
     from tests.test_chat import cfg
 
+    clock = {"now": "2026-01-01T10:00:00+00:00"}
+    monkeypatch.setattr(status, "now", lambda: clock["now"])
     s = cfg(tmp_path)
     s.config_path = tmp_path / "config.yaml"
     s.config_path.write_text("x: 1\n")
@@ -83,15 +85,15 @@ def test_the_beat_checks_slack_and_keeps_the_status_fresh(tmp_path, monkeypatch)
             watched.append(1)
     app.slack = Bridge()
     before = json.loads((tmp_path / "assistant-status.json").read_text())["at"]
+    clock["now"] = "2026-01-01T10:00:31+00:00"  # a beat later
 
     async def go():
-        task = asyncio.create_task(app._beat_loop(every=0.01))
-        await asyncio.sleep(0.05)
+        task = asyncio.create_task(app._beat_loop(every=0))
+        while json.loads((tmp_path / "assistant-status.json").read_text())["at"] == before:
+            await asyncio.sleep(0)
         task.cancel()
-    import time
-    time.sleep(1.1)
-    asyncio.run(go())
-    assert watched and json.loads((tmp_path / "assistant-status.json").read_text())["at"] > before
+    asyncio.run(asyncio.wait_for(go(), 5))
+    assert watched and json.loads((tmp_path / "assistant-status.json").read_text())["at"] == clock["now"]
 
 
 def test_with_the_web_chat_off_nothing_of_it_answers_over_http_whatever_nginx_still_routes(tmp_path):

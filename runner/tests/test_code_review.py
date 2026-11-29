@@ -14,7 +14,7 @@ from arceus_runner.config import Config, Secrets
 from arceus_runner.http import ServiceError, TransientError
 from arceus_runner.screening import Verdict
 
-from .conftest import GL_TOKEN, YT_TOKEN, example_raw, org_words
+from .conftest import GL_TOKEN, YT_TOKEN, example_raw, machine_free, org_words
 from .test_delivery import World, git, take
 from .test_review import fix_and_settle, later, sends
 
@@ -1003,6 +1003,57 @@ def test_a_finding_of_fit_that_names_nothing_it_stands_on_is_a_suggestion(w):
     assert sends(w) == []
 
 
+@pytest.fixture(scope="module")
+def fit_judge(tmp_path_factory):
+    """One review run all the way through git, with a finding of fit that holds: it goes back to the author. The
+    findings below are then judged the way that review judged its own (read from the reviewer's file, then checked in
+    the code of the same merge request), without a run of their own each."""
+    from arceus_runner import code_review
+    with pytest.MonkeyPatch.context() as mp:
+        machine_free(mp, tools=True)
+        w = world(tmp_path_factory.mktemp("fit"))
+        agent = w.runner.reviewer
+        real, seen = agent._fit_holds, {}
+
+        def holds(task, m, v, f):
+            seen.update(task=task, m=m, v=v)
+            return real(task, m, v, f)
+        mp.setattr(agent, "_fit_holds", holds)
+        seed(w)
+        publish(w)
+        ask(w)
+        write_verdict(w, scope=NOBODY, findings=[FIT])
+        finish(w)
+        later(w)
+        [send] = sends(w)
+        assert FIT["text"] in send["argv"][-1]  # the one that holds went back: what follows is judged as it was
+
+        def judge(finding: dict, scope: list | None = None) -> str:
+            entry = {"mr": "M1", "verdict": "ready", "requirements_met": True, "build": "passed", "tests": "passed",
+                     "checked": "make verify", "ui": "none", "scope": NOBODY if scope is None else scope,
+                     "findings": [finding]}
+            path = tmp_path_factory.mktemp("verdict") / "v.json"
+            path.write_text(json.dumps({"summary": "s", "mrs": [entry]}))
+            verdicts, _, _ = code_review.load_verdict(path, {"M1"}, 10)
+            v = verdicts["M1"]
+            [f] = v["findings"]
+            if f["severity"] == "fit" and not real(seen["task"], seen["m"], v, f):
+                return "suggestion"
+            return f["severity"]
+        yield judge
+        w.events.close()
+        w.store.close()
+
+
+@pytest.mark.parametrize("finding", [
+    FIT,                                                                          # the line of existing code
+    {**FIT, "basis": "rule", "evidence": f'CLAUDE.md: "{RULE}"'},                 # the rule, quoted with its file
+])
+def test_a_finding_of_fit_that_stands_on_what_it_names_stays_one(fit_judge, finding):
+    """The judging below gives "fit" where it should: its "suggestion"s are its own verdicts, not its only answer."""
+    assert fit_judge(finding) == "fit"
+
+
 @pytest.mark.parametrize("finding", [
     {**FIT, "basis": "rule", "evidence": "Project style."},                       # no rule quoted, no file named
     {**FIT, "basis": "existing", "evidence": "the validators module"},            # no place of the existing code
@@ -1014,10 +1065,15 @@ def test_a_finding_of_fit_that_names_nothing_it_stands_on_is_a_suggestion(w):
     {**FIT, "line": -5},
     {**FIT, "line": 40},                                                          # far from what the change touches
 ])
-def test_a_finding_of_fit_without_the_evidence_its_basis_needs_sends_nothing(w, finding):
+def test_a_finding_of_fit_without_the_evidence_its_basis_needs_is_a_suggestion(fit_judge, finding):
+    assert fit_judge(finding) == "suggestion"
+
+
+def test_a_finding_of_fit_without_its_evidence_reads_as_a_suggestion_on_the_merge_request(w):
+    """The same, all the way: the note calls it a suggestion and nothing goes back to the author."""
     publish(w)
     ask(w)
-    write_verdict(w, findings=[finding])
+    write_verdict(w, findings=[{**FIT, "basis": "needless", "evidence": "simpler"}])
     finish(w)
     [note] = review_notes(w)
     assert "ready to merge" in note and "Suggestions (not blocking):" in note and "To fit the project" not in note
@@ -1149,25 +1205,8 @@ def test_only_a_finding_of_fit_already_sent_for_the_same_code_is_held_back(w):
     {**FIT, "basis": "rule", "evidence": f'web/CLAUDE.md: "{NESTED}"'},  # names a source that is not there
     {**FIT, "basis": "rule", "evidence": f'app/CLAUDE.md: "{NESTED}"'},  # a rule of app/, for a file outside it
 ])
-def test_a_finding_of_fit_the_code_does_not_bear_out_sends_nothing(w, finding):
-    seed(w)
-    publish(w)
-    ask(w)
-    write_verdict(w, scope=NOBODY, findings=[finding])
-    finish(w)
-    later(w)
-    assert sends(w) == [] and "Suggestions (not blocking):" in review_notes(w)[0]
-
-
-def test_a_finding_of_unasked_work_needs_an_entry_of_scope_nobody_asked_for(w):
-    seed(w)
-    publish(w)
-    ask(w)
-    write_verdict(w, scope=[{"what": "a `verify` target", "asked_by": "o.lead 11-20: keep the verify target"}],
-                  findings=[{**FIT, "basis": "unasked", "evidence": "the `verify` target the ticket does not ask for"}])
-    finish(w)
-    later(w)
-    assert sends(w) == []
+def test_a_finding_of_fit_the_code_does_not_bear_out_is_a_suggestion(fit_judge, finding):
+    assert fit_judge(finding) == "suggestion"
 
 
 def test_a_nested_rule_the_merge_request_weakens_is_judged_by_the_target_branch(w, monkeypatch):
@@ -1199,18 +1238,6 @@ def test_a_nested_rule_the_merge_request_weakens_is_judged_by_the_target_branch(
     finish(w, rid="ACME-1.review-2")
     later(w)
     assert len(sends(w)) == 1 and NESTED in sends(w)[0]["argv"][-1]
-
-
-def test_unasked_work_that_scope_also_says_somebody_asked_for_sends_nothing(w):
-    seed(w)
-    publish(w)
-    ask(w)
-    write_verdict(w, scope=[{"what": "the `verify` target", "asked_by": "o.lead 11-20: keep the verify target"},
-                            {"what": "the `lint` target", "asked_by": "nobody"}],
-                  findings=[{**FIT, "basis": "unasked", "evidence": "the `verify` target the ticket does not ask for"}])
-    finish(w)
-    later(w)
-    assert sends(w) == []
 
 
 def test_a_finding_of_fit_is_one_of_its_merge_request_and_target():
@@ -1269,6 +1296,25 @@ def test_changed_lines_read_lines_that_start_like_file_headers_as_lines_and_igno
     g.auth, g.deadline = None, None
     assert g.changed_lines(repo, "main", "f") == {"c.txt": [[2, 2], [10, 10]], "q.sql": [[1, 1]]}
 
+UNASKED = {**FIT, "basis": "unasked", "evidence": "the `verify` target the ticket does not ask for"}
+
+
+@pytest.mark.parametrize("scope", [
+    pytest.param([{"what": "a `verify` target", "asked_by": "o.lead 11-20: keep the verify target"}],
+                 id="only-an-entry-somebody-asked-for"),
+    pytest.param([{"what": "the `verify` target", "asked_by": "o.lead 11-20: keep the verify target"},
+                  {"what": "the `lint` target", "asked_by": "nobody"}], id="its-entry-says-somebody-asked"),
+    pytest.param([{"what": "the `verify_docs` target", "asked_by": "nobody"},
+                  {"what": "the `verify` target in the Makefile", "asked_by": "o.lead: keep it"}],
+                 id="nobody-asked-only-for-a-longer-name"),
+])
+def test_unasked_work_needs_its_own_entry_of_scope_that_nobody_asked_for(fit_judge, scope):
+    """Unasked work goes back only on an entry of `scope` for that very work that says nobody asked for it; the
+    whole way through git, see test_a_makefile_target_ruled_out_goes_back_once_and_an_agreed_one_is_approved."""
+    assert fit_judge(UNASKED, scope) == "suggestion"
+    assert fit_judge(UNASKED, [{"what": "the `verify` target", "asked_by": "nobody"}]) == "fit"
+
+
 MAKEFILE_FIT = {**FIT, "file": "Makefile", "line": 22, "basis": "unasked", "text": "A `verify` target nobody asked for",
                 "evidence": "the `verify` target the ticket does not ask for"}
 
@@ -1301,18 +1347,6 @@ def test_a_makefile_target_ruled_out_goes_back_once_and_an_agreed_one_is_approve
     later(w)
     later(w)
     assert len(sends(w)) == sent and (approve_calls(w) != []) is approved
-
-
-def test_unasked_work_is_matched_to_its_own_entry_of_scope_not_a_longer_name(w):
-    seed(w)
-    publish(w)
-    ask(w)
-    write_verdict(w, scope=[{"what": "the `verify_docs` target", "asked_by": "nobody"},
-                            {"what": "the `verify` target in the Makefile", "asked_by": "o.lead: keep it"}],
-                  findings=[{**FIT, "basis": "unasked", "evidence": "the `verify` target the ticket does not ask for"}])
-    finish(w)
-    later(w)
-    assert sends(w) == []
 
 
 def test_two_findings_of_fit_in_one_file_are_two_findings(w, monkeypatch):

@@ -85,10 +85,14 @@ def test_subscription_is_the_developers_own_sign_in_as_before_and_never_an_api_k
     for k, v in PARENT.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    # The developer's home, made here: on a Mac /home is an automount point, and a stand-in python started with
+    # HOME under it waits seconds for the automounter.
+    home = str(tmp_path / "factory")
+    monkeypatch.setenv("HOME", home)
     c = BrainConfig(claude_bin=str(recording_claude(tmp_path)), workdir=tmp_path, prompt_file=tmp_path / "p",
                     settings_file=tmp_path / "s", auth="subscription")
     assert turn(c)[-1].kind == "done"
     env = json.loads((tmp_path / "env.json").read_text())
-    assert env["HOME"] == "/home/factory" and env["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-owner"
+    assert env["HOME"] == home and env["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-owner"
     for gone in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "SLACK_BOT_TOKEN", "CLAUDE_CONFIG_DIR"):
         assert gone not in env

@@ -22,6 +22,8 @@ from arceus_runner.metrics import Metrics  # noqa: E402
 from tests.conftest import example_raw  # noqa: E402
 from tests.test_console_auth import make_admin, post, signed_in, register, user_id  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("cheap_passwords")  # see conftest
+
 
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch):
