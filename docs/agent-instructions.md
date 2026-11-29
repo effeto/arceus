@@ -10,7 +10,7 @@ Bulava writes the agent's own rules. Arceus adds three things.
 
 - At the start of every task the runner appends the file, HTML comments left out, to the workspace's `AGENTS.md` under `## Project notes`, below a line saying the server's notes win where the two disagree. Claude reads it through `CLAUDE.md` (`@AGENTS.md`), Codex directly, so nothing is read twice.
 - The file is read once per task and kept as `~/arceus/data/tasks/<KEY>/project-notes.md` (event `project_notes_pinned`). Follow-ups, review rounds, a restart after `/continue` and a code review of the task all use that copy, so an edit reaches the next task and leaves running ones alone.
-- Without `paths.project_notes`, or with comments only, `AGENTS.md` has no notes. An older `config.yaml` lacks the line: add `project_notes: ~/arceus/data/project-notes.md` under `paths:`.
+- Without `paths.project_notes`, or with comments only, `AGENTS.md` has no notes. To give the agent notes, set `project_notes: ~/arceus/data/project-notes.md` under `paths:`.
 - A file that is set but missing, unreadable or over 16 KB without comments is never skipped or cut: a task without a copy yet fails with the reason, and `arceus-runner check` shows `FAIL config.project_notes`. Fix the file and `/continue` the ticket.
 - Rules of one repository belong in that repository's own `AGENTS.md`; secrets never go in the notes.
 

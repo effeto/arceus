@@ -102,10 +102,10 @@ invitation; exits 0 only if all of it holds):
 bash setup/checks/console-live.sh https://console.example.com user@vm -p 22 --owner you@example.com --since 2026-11-08T23:20
 ```
 
-While the console is on, the runner no longer serves the old report pages on `qa.port`, `architect.port` and
-`secops.port`: the Slack notice of a finished test run, architecture review or triage run links the report's page in
-the console instead (`public_url` + `/qa/<n>/`, `/architecture/<n>/` or `/secops/<n>/`), and so do `arceus-runner
-qa`, `arch` and `secops`. Signed out, the link opens the sign-in and then that report.
+While the console is on, the runner serves no report pages of its own on `qa.port`, `architect.port` and
+`secops.port`: the Slack notice of a finished test run, architecture review or triage run, and `arceus-runner qa`,
+`arch` and `secops`, link the report's page in the console (`public_url` + `/qa/<n>/`, `/architecture/<n>/` or
+`/secops/<n>/`). Signed out, the link opens the sign-in and then that report.
 
 ## Home
 
@@ -113,262 +113,137 @@ What the factory does now, in one line at the top: working on a ticket (and whic
 an architecture review, idle, waiting on people, held by a failing health check, observing, or that the runner
 does not answer. Under it: whether the runner answers and when it last finished a pass, the queue, the tickets
 waiting on people, those in code review, what runs now, the latest test run and architecture review, the health
-checks that fail with their reason, and Claude's and Codex's subscription usage. A ticket waiting on a question
-shows the question's first line. Every ticket's key, in any of these lists, opens its page under **Tasks**, with a
-separate link to the ticket itself; every run opens its page under **Test runs**, **Architecture** or **Advisory
-triage**. The part refreshes itself every 15 seconds.
+checks that fail with their reason, and Claude's and Codex's subscription usage. Every ticket's key opens its page
+under **Tasks**, every run its page under **Test runs**, **Architecture** or **Advisory triage**.
 
-It comes from `runner.db` (read-only) and the runner's metrics. The runner writes its health checks with their
-detail into `runner.db` (`runner_state`) whenever one changes, so a failure that began a week ago still shows
-why. Whatever cannot be read is said as such, never shown as fine: no database yet, metrics off or not
-answering, a runner that answers but has not finished its first pass ("starting": health and usage unknown), a
-pass that ended more than 15 minutes ago ("stuck"), a check without a recorded reason, a `config.yaml` that does
-not load.
+Whatever cannot be read is said as such, never shown as fine: no database yet, metrics off or not answering, a
+runner that has not finished its first pass ("starting"), a pass that ended more than 15 minutes ago ("stuck"), a
+`config.yaml` that does not load.
 
 ## Tasks
 
 **Tasks** lists the tickets the runner has queued and every task it has taken, newest change first: development,
-research, and people's merge requests it was asked to review. A ticket opens at `/tasks/<KEY>/`, queued ones
-included (before the runner has a record of the task), and shows:
+research, and people's merge requests it was asked to review. A ticket opens at `/tasks/<KEY>/` and shows:
 
-- **Why it is where it is**, as one of a fixed set of reasons, each in its own words: queued for the next pass, for
-  the shared workspace (and what has it), held by a failing health check, by an engine restart asked from the
-  console or by mode `observe`, behind work the runner starts first (review comments for an open merge request, a
-  `/continue`, a code review or a run waiting); the same for a code review or a run that waits to start; the agent
-  working, the gate, the verifier or Codex checking, the engine pausing a step,
-  a subscription window used up; opening merge requests; waiting for an answer or a decision on the ticket; held by
-  the security screen; waiting for people to review and merge, review comments on their way to the agent, a code
-  review queued or running; failed (with the runner's reason, and until when a `/continue` on the ticket resumes it),
-  stopped, done. Only a wait for an answer asks for a comment on the ticket. A used-up subscription window is said
-  to be the whole factory's, never this task's spend, and usage that is high but not used up does not make a task
-  wait. Only a development attempt is said to stop its clock, and only while the runner holds it: when the engine
-  records the attempt waiting for a window (as its timeout does). An attempt that works on while a window is used up
-  (a final check running) shows what it does, and its time counts; a code review or a run is said to wait for a
-  window only when the engine's step waits, and its time limit keeps running.
-- **The agent's question**, whole, with its options, beside a link to the ticket where it is answered. The runner
-  keeps the question as the ticket got it; a question kept before it did so (its first 1500 characters) says the
-  ticket has the rest. Only the question the task waits on now is shown, never an earlier one's words.
-- **Now:** the state and when the record last changed; for a task the engine is running, its step and since when,
-  when the agent last wrote anything, how long it has been quiet (only while the step is the agent's own; while the
-  gate, the verifier or Codex has the turn, or the engine waits, it says so), and when the runner last read the
-  engine's files; and whether the runner answers.
-- **Limits:** the time left to answer before `needs_input_fail_after`, counted from when the question was posted
-  (unknown when that time was not recorded; "no deadline" for the agent's conclusion that nothing needs changing,
-  which waits until the ticket is closed or someone replies), and for development the review rounds that changed code, those
-  answered without a change and the CI repairs in a row, against `max_review_rounds`, `max_review_answers` and
-  `max_ci_fix_attempts`. The figures are config.yaml's now; the page says when the file has changed since the runner
-  started, since it counts with the version it started with.
-- **Progress:** the current attempt's story, line for line what the Progress section on the ticket says, with the same times, and kept whether or not the runner writes that section ([task-lifecycle.md](task-lifecycle.md)): when the attempt started, the agent's latest actions newest first with how many tools it called in this attempt (when it called some and none says what it was about, the count shows with a line saying so, as on the ticket), and the steps oldest first. Times are in `schedule.timezone`; an event from another day shows its date. While the agent works and the live figures are current, an agent that has written nothing for longer than `limits.agent_quiet_after` is said plainly at the top of the card; never while the gate, the verifier or Codex has the turn, while the engine waits, while the task waits on a person, or when the figures are out of date, and the warning goes at the next refresh after the agent writes again. After a `/continue` the card starts with the new attempt at the next refresh once the runner has accepted it, before the runner's next look at the engine. When the engine starts its next attempt by itself, the attempt's number, its start, the count and the latest actions turn to it together. A task that is over keeps its steps, the last one saying how it ended, without the latest actions. A queued ticket and people's merge requests the runner only reviews have no card; a task taken before anything was recorded says so.
-- **Merge requests:** one per repository, each with the commit Codex passed, and the branch. A research ticket says
-  nothing is published.
-- **Code reviews asked for** on the ticket, newest first, each under its own engine task (`<KEY>.review-<n>`) with its
-  state, outcome and, while it runs, its own live figures.
-- **The security screen's hold:** what kind of text was held, its code, the categories found and when, with the
-  commands a reviewer answers on the ticket. Never the text, the screen's reason, or people's comments waiting for the
-  agent.
+- **Why it is where it is**, in words: queued (and behind what), held by a failing health check, an engine restart
+  or mode `observe`, the agent working, the checks or Codex at work, a subscription window used up (always the
+  whole factory's, never this task's spend), opening merge requests, waiting for an answer on the ticket, held by
+  the security screen, waiting for people to merge, failed (with the reason, and until when `/continue` resumes it),
+  stopped, done.
+- **The agent's question**, whole, with its options, beside a link to the ticket where it is answered.
+- **Now:** the engine's step and since when, when the agent last wrote anything, and whether the runner answers.
+- **Limits:** the time left to answer before `needs_input_fail_after`, and the review rounds and CI repairs used
+  against their limits, as the runner counts them with the `config.yaml` it started with.
+- **Progress:** the attempt's story as the ticket's Progress section tells it
+  ([task-lifecycle.md](task-lifecycle.md#following-the-task)). An agent that has written nothing for longer than
+  `limits.agent_quiet_after` while it has the turn is said plainly at the top.
+- **Merge requests,** one per repository, each with the commit Codex passed; **code reviews** asked for on the
+  ticket; and **the security screen's hold** (what kind of text was held and the commands a reviewer answers on
+  the ticket, never the text itself).
 
-Live figures come from the runner's metrics and are as old as its last pass. When the runner does not answer, has not
-finished its first pass, or its last pass ended more than 15 minutes ago, the page says the figures are unknown or
-out of date. When the runner has not read the task's engine files for three progress polls (`poll_progress`, at least
-five minutes), or not at all yet, it says that too. A task that is over is never marked out of date: its record is
-final. Figures are matched to the task by its engine task id, so another task's or a code review's are never shown
-as this one's.
-
-An open page follows the task every 15 seconds without a reload: each part (the reason, the question, the security
-hold, the live figures and limits, the progress, the merge requests, the code reviews) is put in again only when it changed. A
-question still waiting therefore stays exactly as it is while it is read; an answered one goes, the next one comes,
-and merge requests and reviews appear as the runner records them. A task that is over is still followed, since a
-`/continue` on the ticket can take it up again. It asks the way a run's page does: one request at a time, a request
-that hangs given up after one round (so an older answer never lands after a newer one), at once when a hidden tab is
-shown again, and with the same notice when the console has not answered for two rounds. Nothing on the page acts: answers, `/continue` and security decisions stay on the
-ticket, and reloading the page repeats nothing. An unknown or malformed key is not found.
+Live figures come from the runner's metrics and are as old as its last pass; when they are out of date, or the
+runner has not read the task's engine files lately, the page says so. The page follows the task every 15 seconds
+without a reload, replacing only the parts that changed, so a question being read stays still. Nothing on the page
+acts: answers, `/continue` and security decisions stay on the ticket.
 
 ## Test runs
 
-**Test runs** starts with the test scenarios ([qa.md](qa.md)): each with its name, its schedule in words ("Weekdays
-at 07:00", "By hand only") and when it is next due, in `schedule.timezone`, and its run if one is queued or under way.
-People with the QA role and admins make a scenario with **New scenario**: a name, the days and the time it runs by
-itself, and its instructions, all saved together. Days and a time are the schedule; leave both empty for a scenario
-run only by hand. A line under them says which it will be as they are picked, and **Clear schedule** empties both. The page of a
-scenario changes its name and schedule and deletes it; a save over a scenario someone changed since the page was opened
-is refused, with what is saved now said and the person's own changes still in the form. A deleted scenario leaves the
-list; its past runs keep its name. **Run now** queues a run of that scenario, refused while one of the same scenario is
-queued or under way; runs of different scenarios wait behind each other. A queued run's page says what it waits for: the
-run under way, and in the shared workspace also whatever holds it; with `qa.workspace` a ticket never waits for a test
-run, nor a test run for a ticket. At `qa.max_scenarios` the page says so instead
-of offering a new one. What a scenario runs and when is read by the runner on its next pass, without a restart.
+**Test runs** lists the test scenarios ([qa.md](qa.md)) with their schedule in words and when each is next due, and
+below them every run, newest first. People with the QA role and admins make, rename, reschedule and delete
+scenarios, edit each scenario's instructions (which nobody else can open, since they hold the test accounts), and
+start and stop runs. A save over a scenario someone changed since the page was opened is refused, with the
+difference shown.
 
-Below the scenarios, the list of every run of the platform test, newest first, queued and running ones included, each
-with its scenario. Each opens at
-`/qa/<n>/`: before its report, as where the run is (queued, and for what; under way, with its step, the agent's
-activity and the same freshness marks as a task's page; the stop it was asked for), refreshing itself until the report
-is written; a finished run whose report is missing says so instead of showing a result. Under way, the page also shows
-how long the run has been going and how long it waited in the queue, the time its agent stops testing to write the
-report and its time limit, each with what is left; a run still going past the limit is stopped on the runner's first
-pass after it. These are the times the run was given
-when it was prepared, the same ones its brief names and the runner stops it by. The run's page shows no estimate of
-when it ends: the limit is not an end time, and putting the workspace back and writing the report come after it. What
-the run is doing is said only from the runner's state and whose turn the engine reports (the agent's, the checks', or
-waiting for the engine), never from the plan or the clock. Beside
-the times is the agent's test plan as the runner last counted it: checks done out of all of them (a check that found a
-problem is done), each result's count, the checks not done yet, whether the plan grew since it was first counted, and
-when it was counted. The runner reads `plan.md` in the workspace on each pass and keeps only the counts with the run,
-because the console cannot see the workspace and the plan goes with it. A plan not written yet, not in its form, or
-unreadable is said so, never shown as numbers. The stop button refreshes with the page and goes once the run is over
-or a stop was asked. When the console has not answered for two rounds, whether its answers fail or never come, a notice says since when
-the page has not updated; a request that hangs is given up after one round, so they never pile up. A tab shown again
-after being hidden asks at once, and the notice, if the console still does not answer, names the time of the last
-answer it really gave. A finished one opens as its
-report: the verdict, what was checked, each problem with its steps, its screenshots and videos
-at the step they show, expected against actual and the suspected cause with links into the code. The list stays
-when `qa.enabled` is false; it says that none start. Only the report's own files are served: a run's media by its
-exact name, never the copy of the instructions a run keeps (it holds the test accounts), `result.json` or any other
-path.
-
-People with the QA role and admins start a run (the run records their email as who asked) and stop one under way.
-They also edit each scenario's **instructions** (`/qa/scenarios/<n>/instructions/`; the old `/qa/instructions/` opens
-the first scenario's), which nobody else can open, since the file holds the test accounts. Each scenario's file has
-a history of its own. The editor saves atomically and keeps the file's mode. A save over a
-version that changed meanwhile (another person, an edit over SSH) is refused with the difference shown. Every
-saved version is kept with who saved it and can be opened again in the editor. The page also says what the agent
-would get: an instructions file that is empty without its comments, or too large, would stop a run at once. The list
-of scenarios says so too, on the scenario's row, to everyone who sees it, as it says when the file was changed on the
-server since the last save here; a file in order adds nothing to the row. The row names the problem, never the text.
+A queued or running run opens at `/qa/<n>/` as where it is: what it waits for, or its step, the agent's activity,
+the time it has run, when its agent stops testing and its time limit, and its test plan as the runner last counted
+it (checks done out of all, each result's count). The page never estimates when a run ends. A finished run opens
+as its report. Only the report's own files are served, never the run's copy of the instructions.
 
 ## Architecture
 
 **Architecture** lists the reviews and a count of open, decided and fixed findings; **All findings** shows every
 finding kept. A review queued or under way opens at `/architecture/<n>/` as where it is, as a test run does. A
-finished review opens as its report, built from `runner.db` on every visit. Each finding shows Codex's
-second check apart from the person's decision.
+finished review opens as its report. Each finding shows Codex's second check apart from the person's decision.
 
 People with the architect role and admins decide: **Accept the risk** or **False positive**, each with a reason,
-or **Take the decision back**. Everyone else sees the decisions without the buttons, and a direct POST from them
-is refused. The finding shows who decided, when and why, and **Decisions on it** lists every decision before.
-The form carries the version of the finding the page showed. If someone else decided in the meantime, the second
-decision is refused and the page says what stands now. The next review gets the reason only after the security
-screen cleared it, quoted as data ([architect.md](architect.md)). Architects also start and stop a review and edit
-the review instructions (**Review instructions**, `/architecture/instructions/`), the same way as test runs. When the
-file would stop a review, or was changed on the server since the last save here, the list says so above the reviews.
+or **Take the decision back**. The finding shows who decided, when and why, and every decision before. If someone
+else decided since the page was opened, the second decision is refused and the page says what stands now. The next
+review gets the reason only after the security screen cleared it ([architect.md](architect.md)). Architects also
+start and stop a review and edit the review instructions (`/architecture/instructions/`).
 
 ## Advisory triage
 
-**Advisory triage** lists every triage run ([secops.md](secops.md)), newest first: a finished one with its result in
-its report's words and the agent's summary, one under way with its step (in `publishing` it is sending its verdicts to
-the register) and a stop if one was asked, when it started, and the schedule or who asked. A run queued or under way
-opens at `/secops/<n>/` as where it is, as a test run does; a finished one opens as its report, rendered from the
-run's `result.json` as the runner's own page is: each advisory with its verdicts by repository, their evidence and
-links into the code at the commit read, and whether each went to the register. The list says when `secops.enabled` is
-false or the runner's mode starts nothing.
+**Advisory triage** lists every triage run ([secops.md](secops.md)), newest first, with its result or its step and
+who or what started it. A run queued or under way opens at `/secops/<n>/` as where it is; a finished one opens as
+its report: each advisory with its verdicts by repository, their evidence and links into the code, and whether each
+went to the register.
 
 It is for reading only. A run is started with `arceus-runner secops run` or by `secops.schedule` and stopped with
-`secops stop`, on the server. Admins edit the team's notes on its stack under **Triage notes** on the list
-(`/secops/instructions/`), in the same editor as the project's notes (below), and a save leads back to the list; the
-list says above the runs when the file would stop a run or was changed on the server.
+`secops stop`, on the server. Admins edit the team's notes on its stack under **Triage notes**
+(`/secops/instructions/`).
 
-## Project notes
+## Project notes and instructions
 
-**Settings** opens with the project's notes: what the product is, the team's words, how the repositories fit
-together, the rules the code does not show. Every task's agent reads them in its AGENTS.md. The block shows their file,
-whether the agent can be given what it holds now (its bytes against the runner's limit and how many are left, or why
-not), and whether it was changed on the server since the last save here. It names the state, never the text.
-Operators and admins see it; admins edit the notes under **Edit** (`/settings/project-notes/`), and a save leads back
-to it with what the save changed for the next task. A note under it says where the server's notes come from (below).
+**Settings** opens with the project's notes ([agent-instructions.md](agent-instructions.md)): whether the agent
+can be given what the file holds now (its size against the runner's limit), and whether it was changed on the
+server since the last save here. Operators see it; admins edit it under **Edit** (`/settings/project-notes/`).
+With `paths.project_notes` not set there is nothing to edit, and the page says how to set it.
 
-The editor is the same one as the test and review instructions': a save over a version that changed meanwhile is
-refused with the difference, every saved version is kept with who saved it and opens again as a draft. Every editor
-checks the text by its reader's own rules before it writes: the project's notes by `texts.project_notes` (16 KB
-without comments), the instructions by `read_instructions` (64 KB; required for a test scenario). A text the runner
-would refuse is not saved, so a save from the console never stops the next task or run; the person's text stays in the
-editor with the reason. A task reads the project's notes when it first starts and keeps its copy, so a save reaches
-the next task and leaves the ones under way alone. With `paths.project_notes` not set there is nothing to edit: the
-block says so, and the editor's page says how to set it.
+The project's notes, a scenario's instructions, the review instructions and the triage notes share one editor:
 
-The texts each process gives its agent are edited on its own page: a test scenario's instructions on **Test runs**,
-the review instructions on **Architecture**, the triage notes on **Advisory triage**. The earlier addresses
-`/instructions/project-notes/` and `/instructions/secops/` lead to the new ones and keep a version's link; a form
-opened there before still saves, since the redirect keeps the method and the text. `/instructions/` leads to the
-project's notes in Settings, or home for whoever does not see Settings.
+- it edits the file the runner reads, so a change made over SSH is what the next task gets and what the editor
+  opens; edit in one place at a time;
+- it checks the text by the runner's own rules before it writes, so a save never stops the next task or run;
+- a save over a version that changed meanwhile is refused with the difference shown;
+- every saved version is kept with who saved it and opens again as a draft;
+- a task or run keeps the text it started with, so a save reaches the next one only.
 
-The console keeps no copy of its own: it edits the file the runner reads, so the file stays the one source. A change
-made on the server (over SSH, a copy put in place) is what the next task gets and what the editor opens. When the
-file is no longer the text last saved here, the editor says so with the difference, and the page that leads to it
-says so too; the next save keeps that text in the history as the one it replaced. Edits on the server between two saves here are not each kept, and a
-write on the server in the instant of a save here is not detected: edit in one place at a time. A file the editor
-cannot hold (a symbolic link, over 1 MB) is judged as the runner reads it and edited on the server; a file whose
-folder the console cannot write says so before anything is typed.
-
-Each version opens again as a draft, and so does the text it replaced: the file before the first save here, or an
-edit made on the server between two saves.
-
-The server's notes (`config/agent-notes.md`) are named under the project's notes, never edited: `setup.sh --phase agent_notes` puts them in
-every Claude Code session on the server, so a change goes through Arceus' own review. A file outside the data folder
-is seen read-only (setup.sh mounts its folder for the console): keep the edited ones in the data folder, as the
-defaults do.
+A file the editor cannot hold (a symbolic link, over 1 MB) is edited on the server. A file outside the data folder
+is seen read-only: keep the edited ones in the data folder, as the defaults do. The server's notes
+(`config/agent-notes.md`) are shown, never edited: they change through Arceus' own review.
 
 ## Settings
 
-**Settings** is `config.yaml` as a form, a page per section (tracker, code host, schedule, models, test runs and
-so on). Every setting of the runner's schema is there with its current value: what the file says, as written, or
-the default when the file does not say it. A setting the form cannot hold as a field (a map such as
-`review_agent.repos` or `slack.people`, or an optional block such as `architect.schedule`) is edited as YAML in place.
-The whole file can also be edited as YAML.
+**Settings** is `config.yaml` as a form, a page per section, with every setting of the runner's schema at its
+current value or its default. A map or an optional block is edited as YAML in place, and the whole file can be
+edited as YAML too.
 
-Admins change it in two steps. **Check the change** shows the exact difference in `config.yaml` and what it needs
-to take effect: a runner restart, or for `console`, `paths`, `metrics`, the engine's checks and a reports or
-instructions folder moved outside the data folder (the console's container has to have it mounted), `setup.sh`
-and then a restart. The result is checked by the runner's own code (`parse_config`): a value it would refuse shows its
-error and cannot be saved. **Save** writes only the lines of the settings that changed: it finds each one's lines in
-the file and replaces those alone, so comments, order, quoting, the way lists are indented and every other line
-stay byte for byte; a setting the file did not have is added as its own line under its section. A text value YAML would read as something else (`off`, `09:00`) is written quoted. The
-write is atomic and keeps the file's mode. If `config.yaml` changed since the page was opened (another admin, an
-edit over SSH), nothing is written: the page shows what changed on the server, then the person's own changes put
-on top of the file as it is now, to save or drop. Two people saving from the same page at the same moment get the
-same treatment: the check and the write hold one lock (beside `console.db`), so one save goes through and the other is
-shown the difference. Saving restarts nothing.
+Admins change it in two steps. **Check the change** shows the exact difference in `config.yaml`, the runner's own
+verdict on it (a value it would refuse cannot be saved) and what it needs to take effect: a runner restart, or, for
+`console`, `paths`, `metrics`, the engine's checks and a reports or instructions folder moved outside the data
+folder, `setup.sh` and then a restart. **Save** rewrites only the lines of the settings that changed, so comments,
+order and formatting stay. If `config.yaml` changed since the page was opened, nothing is written: the page shows
+what changed on the server and the person's own changes on top of it. Saving restarts nothing.
 
-**History** lists every version saved from the console, with who saved it and why (the version is recorded before the
-file is replaced and removed again only if the file was not replaced, so the text a save replaced is always there to
-bring back; a failure after the replacement, such as syncing the folder, counts as a save and is noted in the journal), and shows which one is in the
-file now and which one the runner runs with. Any version, or what was there before it, opens in the YAML editor
-and goes back through the same check. The runner records which `config.yaml` it started with (`runner_state` in
-`runner.db`), so Settings says when the file has changed since the runner started and needs a restart to apply.
+**History** lists every version saved from the console with who saved it and why, and which one is in the file now
+and which one the runner runs with; any version opens again in the editor. Settings says when the file has changed
+since the runner started and needs a restart to apply.
 
-Operators see all of it read-only. Nobody else opens it. Secrets are not in `config.yaml` (only the names of
-the variables in `secrets.env`), and the console never reads `secrets.env`.
+Operators see all of it read-only. Nobody else opens it. Secrets are not in `config.yaml` (only the names of the
+variables in `secrets.env`), and the console never reads `secrets.env`.
 
 ## Assistant
 
 **Settings → Assistant** is the project's assistant ([assistant.md](assistant.md)) on one page. Operators see it;
 admins change it.
 
-- **How it is now:** its service (`arceus-assistant@<run user>`, as the host's executor last saw it), Slack (the
-  workspace and the bot as Slack's `auth.test` named them, or why it is not connected), who pays for its Claude and
-  how its last reply went, the web chat. The assistant writes that itself into `assistant-status.json` beside
-  config.yaml, without a secret in it, every 30 seconds, with the Slack connection checked anew (a drop shows as «Connection lost» until Slack's client is back). A status no longer kept, or a service the host's executor has not confirmed lately, is said as unknown now, with what was last seen and when; so is who pays: the page names what the running process uses, and a saved change of it as waiting for the restart.
-- **Saved is not applied:** the page compares the config.yaml the assistant started with and the file now, and offers
-  **Restart to apply** (operators and admins): the host's `restart-assistant` operation, which waits for the assistant
-  to write its status again before it counts as done.
-- **Who talks to her, and who pays:** the web chat's people, the Slack audience, who may have tickets made, whom she
-  calls; and what her replies run on (the factory's Claude or Codex subscription, or an Anthropic or OpenAI
-  API key), and whose key it is.
-- **Keys, write-only:** `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `SLACK_APP_TOKEN`, `SLACK_BOT_TOKEN`, `YOUTRACK_TOKEN`. An admin pastes a
-  key and saves it, replaces it or removes it; the page shows only whether each is set, since when and by whom. The
-  console never reads `assistant.env` (its container sees it empty). It writes the key into a request readable by the
-  run user alone, and only when the host's executor is answering; the executor takes it at once (not as a unit of its
-  own), checks it again, writes it into the data folder's own `assistant.env` (600, never where config.yaml points
-  elsewhere) and removes the request. The ledger, the console's copy of it, the journal and the log name the key and
-  who set it, never the value. A Slack token restarts the assistant so it reconnects; the Anthropic and YouTrack keys
-  apply to her next reply.
-- **Its settings** are the `assistant:` section, edited through the same Check → Save and History as every section.
-  What would run code or read files into what she says (`claude_bin`, `ticket_engine`, `home`, `secrets`,
-  `persona_file`, `knowledge_file`, `port`) is shown and set on the server only; `enabled`, `web` and `port` are
-  applied by setup.
-- **The web chat is on only where nginx routes it.** setup writes `/assistant/` into the console's nginx from
-  `assistant.web`; a restart does not. The host's executor reads that nginx.conf and says whether it routes
-  `/assistant/` and to which port. The tile says **On** only when she serves the chat and nginx routes to her; with
-  the chat off she answers every web chat path with 404 (`assistant.web: false`), whatever nginx still routes. When
-  nginx does not route as the saved settings say, the page asks for **Run setup**, not for a restart.
+- **How it is now:** its service, Slack (the workspace and the bot, or why it is not connected), who pays for its
+  Claude and how its last reply went, the web chat. The assistant writes this status itself every 30 seconds; a
+  status not kept up is shown as unknown, with what was last seen and when.
+- **Saved is not applied:** when the file differs from the one the assistant started with, **Restart to apply**
+  (operators and admins) runs the host's `restart-assistant` operation.
+- **Who talks to her, and who pays:** the web chat's people, the Slack audience, who may have tickets made, whom
+  she calls, and what her replies run on.
+- **Keys, write-only:** `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `SLACK_APP_TOKEN`, `SLACK_BOT_TOKEN`,
+  `YOUTRACK_TOKEN`. An admin sets, replaces or removes a key; the page shows only whether each is set, since when
+  and by whom. The host's executor writes it into the data folder's `assistant.env` (mode 600); the console never
+  reads that file, and no log names the value. A Slack token restarts the assistant; the other keys apply to her
+  next reply.
+- **Its settings** are the `assistant:` section, through the same Check → Save and History. What would run code or
+  read files into what she says (`claude_bin`, `ticket_engine`, `home`, `secrets`, `persona_file`,
+  `knowledge_file`, `port`) is set on the server only; `enabled`, `web` and `port` are applied by setup.
+- **The web chat** is on only where nginx routes `/assistant/` to her, which setup writes from `assistant.web`; a
+  restart does not. When nginx does not route as the saved settings say, the page asks for **Run setup**.
 
 ## Operations
 

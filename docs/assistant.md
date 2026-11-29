@@ -202,16 +202,16 @@ credits cannot be used for Codex: she says so.
 - refreshes the code mirror every hour (`arceus-assistant-mirror@<run user>.timer`: `deploy/mirror.sh` from the
   factory's workspace clones into `<home>/mirror`);
 - for the console's project with `web: true`, adds `/assistant/` to the console's nginx;
-- refuses to start it while the same user's bot from before Arceus still runs: two connections to one Slack app
-  split its events between them.
+- refuses to start it while the same user's standalone bot (`factory-assistant`) still runs: two connections to one
+  Slack app split its events between them.
 
 The machine also needs ffmpeg and poppler-utils (setup's packages phase has them). The ticket desk is set up apart,
 as root: `assistant/deploy/ticket-engine/setup.sh`.
 
-## Carrying over an assistant set up before Arceus
+## Importing a standalone assistant
 
-The assistant used to live in `~/assistant` with its own config, `secrets/` and unit (`factory-assistant`). Its
-conversations stay where they are; only its settings and tokens move. As the run user:
+A standalone assistant lives in `~/assistant` with its own config, `secrets/` and unit (`factory-assistant`). To
+move it under Arceus, its settings and tokens are imported; its conversations stay where they are. As the run user:
 
 ```bash
 /opt/arceus-runner/venv/bin/arceus-runner assistant import ~/assistant/config.yaml            # says what it would write
@@ -219,8 +219,8 @@ conversations stay where they are; only its settings and tokens move. As the run
 ```
 
 It appends the section to `config.yaml` (every other line stays byte for byte; a file that already has one is left
-alone), adds the tokens to `assistant.env` (a name it already has is kept), and copies a persona that was inside the
-old code folder into `home`. Then: `sudo systemctl disable --now factory-assistant`, take the old `/assistant/`
+alone), adds the tokens to `assistant.env` (a name it already has is kept), and copies a persona kept inside the
+standalone code folder into `home`. Then: `sudo systemctl disable --now factory-assistant`, take the old `/assistant/`
 block out of `CONSOLE_EXTRA_LOCATIONS` (setup refuses the route twice), remove the old mirror line from the run
 user's crontab, and `sudo ./setup.sh`.
 
