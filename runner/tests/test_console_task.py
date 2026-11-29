@@ -399,6 +399,11 @@ def test_every_merge_request_shows_with_the_commit_codex_passed(w):
     assert "agent/ACME-3" in html
 
 
+def test_merge_requests_come_from_their_records_alone(w):
+    task(w.store, "ACME-4", "code_review", mr_urls='["https://gitlab.example.com/shop/api/-/merge_requests/7"]')
+    assert "merge_requests/7" not in page(w, "/tasks/ACME-4/")
+
+
 def test_a_research_ticket_says_nothing_is_published(w):
     task(w.store, "ACME-5", "dispatched", kind="research")
     html = page(w, "/tasks/ACME-5/")

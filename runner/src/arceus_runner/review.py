@@ -786,6 +786,8 @@ class ReviewLoop:
         into a thread the runner cannot see, since a reply posted before a crash could not be checked for there. It is
         never dropped: a 404 does not tell a deleted thread from one the bot may not see, and no answer of the host
         proves a deletion. Other failures (5xx, timeouts) raise as before and are retried on the next tick."""
+        if payload.get("project_id") is None or payload.get("iid") is None:
+            return self._reply_waits(task, key, payload, "its journal entry names no merge request")
         project_id, iid, url = payload["project_id"], payload["iid"], payload.get("mr_url") or ""
         marker = f"<!-- arceus:{payload['signal']} -->"
         try:

@@ -2959,3 +2959,20 @@ def test_a_disk_error_in_one_review_step_is_said_and_the_tick_goes_on(w, monkeyp
     agent.reconcile()
     [ev] = w.events_named("review_step_failed")
     assert ev["step"] == "running" and "No space left" in ev["reason"]
+
+
+def test_a_review_whose_record_has_no_changed_lines_backs_nothing_and_approves_nothing(w):
+    publish(w)
+    ask(w)
+    row = w.store.review(RID)
+    snap = json.loads(row.snapshot)
+    for m in snap["mrs"]:
+        m.pop("lines", None)
+    w.store.update_review(RID, snapshot=json.dumps(snap))
+    write_verdict(w, findings=[{"severity": "fit", "file": "app/login.py", "line": 7, "text": "Does it twice",
+                                "basis": "existing", "evidence": "app/login.py:7"}])
+    finish(w)
+    assert w.gl.mrs[0].get("approved_by", []) == [] and approve_calls(w) == []
+    [note] = review_notes(w)
+    assert "no changed lines" in note
+    assert w.store.review(RID).outcome != "approved"

@@ -610,8 +610,7 @@ class WorkspaceRun:
             return
         if self._overdue(run):
             # Its time ran out while the engine was busy (or the runner was down): it never starts late.
-            hours = self._given(run).total_seconds() / 3600
-            self._settled(run, None, f"the run could not start in its {hours:g} h: the engine stayed busy")
+            self._settled(run, None, self._late(run))
             return
         try:
             notes = project_notes(self.cfg.paths.project_notes)
@@ -662,8 +661,7 @@ class WorkspaceRun:
             # back while it is there.
             if run.folder and self._foreign_worker(run, root):
                 return
-            hours = self._given(run).total_seconds() / 3600
-            self._settled(run, None, f"the run could not start in its {hours:g} h: the engine stayed busy")
+            self._settled(run, None, self._late(run))
             return
         if run.folder:
             # Kept before the engine is asked: only a run that asked, and was not told `busy`, may take the folder's
@@ -688,8 +686,7 @@ class WorkspaceRun:
                 # A later pass (reconcile, `_dispatch`) waits for it, then closes the run without asking again.
                 if run.folder and self._foreign_worker(run, root):
                     return
-                hours = self._given(run).total_seconds() / 3600
-                self._settled(run, None, f"the run could not start in its {hours:g} h: the engine stayed busy")
+                self._settled(run, None, self._late(run))
             else:
                 self.emit("busy", task_id=run.id, run=run.n, reason=reply.why())
         else:
@@ -750,12 +747,21 @@ class WorkspaceRun:
         os.replace(tmp, link)
 
     def _overdue(self, run: AgentRun) -> bool:
-        """Past the time the run was given when it was prepared (a run not prepared yet has none)."""
-        return bool(run.deadline) and self.d.now() > parse_time(run.deadline)
+        """Past the time the run was given when it was prepared. A run not prepared yet has none; a started run that
+        kept none is incomplete and counts as past it, so it is stopped, never started or followed without a limit."""
+        if not run.deadline:
+            return bool(run.started_at)
+        return self.d.now() > parse_time(run.deadline)
 
     def _given(self, run: AgentRun) -> timedelta:
         """How long the run was given."""
         return parse_time(run.deadline) - parse_time(run.started_at)
+
+    def _late(self, run: AgentRun) -> str:
+        """Why a run that never started is closed: its time ran out while the engine was busy."""
+        if not run.deadline:
+            return "the run kept no time limit when it was prepared and was not started"
+        return f"the run could not start in its {self._given(run).total_seconds() / 3600:g} h: the engine stayed busy"
 
     # -- following one ------------------------------------------------------------------------------
 
@@ -910,15 +916,16 @@ class WorkspaceRun:
         kept = json.loads(run.snapshot or "{}").get("session")
         if kept:
             return kept
-        if run.folder and not self._owned(run):
-            raise OSError(f"{run.folder} is no longer the runner's folder and the run kept no session: its worker "
-                          "cannot be told apart from another's")
+        if run.folder:
+            raise OSError(f"the run in {run.folder} kept no session: its worker cannot be told apart from another's")
         return self.d.engine.folder_session(Path(self.root(run)))
 
     def _timed_out(self, run: AgentRun) -> str | None:
         """Why the run is stopped for its time, or None while it has time left."""
         if not self._overdue(run):
             return None
+        if not run.deadline:
+            return "the run kept no time limit when it was prepared and was stopped"
         return f"the run did not finish in {self._given(run).total_seconds() / 3600:g} h and was stopped"
 
     def _worker_gone(self, run: AgentRun) -> bool:

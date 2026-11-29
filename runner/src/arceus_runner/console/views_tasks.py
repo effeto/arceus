@@ -99,16 +99,8 @@ def _config_note(cfg_path, store: ReviewStore) -> str:
 
 
 def _mrs(store: ReviewStore, task) -> list[dict]:
-    rows = [{"repo": m.repo, "url": m.url, "state": m.state or "opened", "sha": m.published_sha,
+    return [{"repo": m.repo, "url": m.url, "state": m.state or "opened", "sha": m.published_sha,
              "iid": m.iid} for m in store.task_mrs(task.task_id)]
-    if not rows:  # MRs the task has links to but no records of
-        try:
-            urls = json.loads(task.mr_urls or "[]")
-        except ValueError:
-            urls = []
-        urls = [u for u in urls if isinstance(u, str)] if isinstance(urls, list) else []
-        rows = [{"repo": "", "url": u, "state": "", "sha": "", "iid": ""} for u in urls]
-    return rows
 
 
 def _hold(store: ReviewStore, task_id: str) -> dict | None:

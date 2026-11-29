@@ -1675,3 +1675,13 @@ def test_notes_are_listed_with_what_was_left_out():
     """
     __, body = qa_report.run_body(_qa_run_view(notes=["the check 'A' names finding 5"]), "acme", ZoneInfo("UTC"))
     assert "Left out of this report" in body and "the check &#x27;A&#x27; names finding 5" in body
+
+
+def test_a_started_run_that_kept_no_time_limit_is_stopped_not_followed_without_one(w):
+    queue(w)
+    assert w.store.run(RID).state == "running"
+    w.store.update_run(RID, deadline=None)
+    w.tick()
+    run = w.store.run(RID)
+    why = json.loads(run.snapshot or "{}").get("stopping", {}).get("why") or run.reason or ""
+    assert "kept no time limit" in why, (run.state, run.snapshot, run.reason)

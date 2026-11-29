@@ -1012,6 +1012,10 @@ class ReviewAgent(ReviewTexts, MergeWatch):
                     in_ci[what] = jobs
         unseen = UNSEEN + (f" ({v['ui_checked']})" if v["ui_checked"] else "") \
             if v is not None and v["ui"] == "not_run" and not v.get("doubts") else ""
+        if v is not None and "lines" not in m:
+            # A review record without the lines the change touches cannot place a finding: it backs nothing.
+            fatal = [*fatal, "the review's record of this merge request has no changed lines; ask for the review again"]
+            v = {**v, "findings": []}
         if v is not None:
             # A finding of fit goes to the author only when the runner finds what it stands on: a line the change
             # touches, and the rule, the existing code or the entry of `scope` it names. Otherwise it is the

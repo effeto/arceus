@@ -8,7 +8,7 @@ import os
 import shutil
 import subprocess
 import tempfile
-from datetime import timedelta
+from datetime import timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -281,10 +281,13 @@ def test_a_checkout_left_by_a_run_that_was_never_put_back_is_replaced(w):
     assert not (co / "junk.txt").exists() and root in co.parents
 
 
-def test_a_run_under_way_from_before_the_folder_keeps_holding_the_shared_workspace(w):
-    """Upgrading: a run that was prepared in the shared workspace keeps it until it ends, and tickets wait for it."""
+def test_a_run_prepared_before_the_folder_was_set_keeps_holding_the_shared_workspace(w):
+    """qa.workspace set while a run works in the shared workspace: the run keeps it until it ends, and tickets wait."""
     w.store.add_run("qa", "command", "ops", scenario=1)
-    w.store.update_run(RID, state="running", snapshot=json.dumps({"branch": "arceus-qa/1", "repos": []}))
+    start = w.now.astimezone(timezone.utc)
+    w.store.update_run(RID, state="running", started_at=start.isoformat(),
+                       deadline=(start + timedelta(hours=8)).isoformat(),
+                       snapshot=json.dumps({"branch": "arceus-qa/1", "repos": []}))
     w.set_engine(lambda s: (s["tasks"].update({RID: {"task_id": RID, "state": "running", "attempt_live": True,
                                                      "project": str(w.cfg.paths.workspace), "attempts": []}}),
                             s.setdefault("sessions", []).append(session(w, w.cfg.paths.workspace))))

@@ -905,8 +905,8 @@ def test_a_pending_reply_goes_to_the_merge_request_it_was_written_for_after_the_
     assert len(bot_replies(w, d)) == 1 and w.store.action(key)[0] == "done"
 
 
-def _journal_as_before_pinning(w, key):
-    """The reply's journal entry as the runner wrote it before it pinned the merge request: the repository only."""
+def _journal_without_its_merge_request(w, key):
+    """A reply's journal entry that names no merge request: incomplete, never delivered anywhere."""
     data = json.loads(w.store.action(key)[1])
     for k in ("project_id", "iid", "mr_url"):
         data.pop(k)
@@ -923,6 +923,23 @@ def _pending_reply(w):
     fix_and_settle(w)
     [signal] = w.store.signals_of_kind("ACME-1", "review")
     return d, f"ACME-1:reply:{signal.id}"
+
+
+def test_a_reply_whose_entry_names_no_merge_request_waits_and_the_rest_goes_on(w):
+    d, key = _pending_reply(w)
+    _journal_without_its_merge_request(w, key)
+    w.gl.refused_replies.clear()
+    later(w)
+    later(w)
+    assert len(bot_replies(w, d)) == 0 and w.store.action(key)[0] == "intent"
+    assert not any(s.replied for s in w.store.signals_of_kind("ACME-1", "review"))
+    assert any("names no merge request" in e["reason"] for e in w.events_named("reply_waits"))
+    assert w.store.task("ACME-1").state == "code_review"
+    [signal] = w.store.signals_of_kind("ACME-1", "review")
+    [mr] = w.store.task_mrs("ACME-1")
+    task = w.store.task("ACME-1")
+    assert w.runner.review._reply_once(task, signal, mr, "answer") is False  # the round's own path: no crash
+    assert len(bot_replies(w, d)) == 0 and not w.store.signal(signal.id).replied
 
 
 def test_notes_of_one_thread_stay_unanswered_until_its_one_reply_goes_out(w):
