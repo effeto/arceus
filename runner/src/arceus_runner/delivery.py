@@ -266,14 +266,18 @@ class Delivery:
         self.events.emit("merge_when_green" if result in ("set", "merged") else "merge_when_green_refused",
                          task_id=task.task_id, repo=data["repo"], mr_iid=data["iid"], sha=data["sha"],
                          detail=None if result == "set" else result)
-        self.comment_once(task, kind, text)
+        try:
+            self.comment_once(task, kind, text)
+        except ServiceError as e:  # the tracker's trouble: the comment is journaled and goes with its other updates
+            self.events.emit("notify_pending", task_id=task.task_id, action=f"{task.task_id}:comment:{kind}",
+                             reason=str(e))
 
     def comment_once(self, task: Task, kind: str, text: str) -> tuple[str, int] | None:
         """Post a comment unless it is already there. Returns (id, created ms) of the comment."""
         key = f"{task.task_id}:comment:{kind}"
         marker = f"[arceus:{kind}]"
         act = self.store.action(key)
-        if act and act[0] == "done":
+        if act and act[0] == "done":  # posted, or refused for good (retry_pending): no comment id then
             return tuple(json.loads(act[1])) if act[1] else None
         if act:  # intent without done: it may have been posted before a crash
             for c in self.tracker.comments(task.issue_db_id):
@@ -332,10 +336,10 @@ class Delivery:
                 self.tracker.add_tag(task.issue_db_id, data["tag"])
             else:
                 self.tracker.remove_tag(task.issue_db_id, data["tag"])
-        except (LookupError, BadRequest, NotFound) as e:
+        except (LookupError, BadRequest) as e:  # a 404 for the ticket raises: retry_pending keeps it waiting
             self.events.emit("ticket_tag_refused", task_id=task.task_id, step=data["step"], tag=data["tag"],
                              added=data["add"], reason=str(e)[:300])
-            self.store.action_done(key, "refused")
+            self._action_refused(task.task_id, key, "step_tag", str(e))
             return
         self.store.action_done(key)
         self.events.emit("ticket_tagged", task_id=task.task_id, step=data["step"], tag=data["tag"], added=data["add"])
@@ -351,14 +355,14 @@ class Delivery:
         for key, task_id, kind, payload in self.store.pending_actions():
             side = ACTION_CLIENTS.get(kind, "tracker")
             task = self.store.task(task_id)
-            if kind not in RETRIED or not task or not payload or side in unwell:
+            if kind not in RETRIED or not task or side in unwell:
                 continue
             try:
-                data = json.loads(payload)
+                data = json.loads(payload or "null")
                 if not isinstance(data, dict):
                     raise ValueError(f"a journal entry is a JSON object, not {type(data).__name__}")
             except ValueError as e:
-                self._action_refused(task_id, key, kind, f"unreadable journal entry: {e}")
+                self._unredoable(task_id, key, kind, f"unreadable journal entry: {e}")
                 continue
             try:
                 if kind == "comment":
@@ -391,18 +395,30 @@ class Delivery:
                 elif kind == "merge":
                     self._arm_merge(task, key, data)
             except (LookupError, BadRequest) as e:  # a tag the tracker does not have, a request it rejects
-                self._action_refused(task_id, key, kind, str(e))
-            except NotFound as e:
-                if self._action_waits.get(key) != str(e):  # said when the reason changes, not on every tick
-                    self._action_waits[key] = str(e)
-                    self.events.emit("action_waits", task_id=task_id, action=key, reason=str(e)[:300])
+                self._unredoable(task_id, key, kind, str(e))
+            except (NotFound, OSError) as e:  # this one object cannot be read, or a file of its own: it alone waits
+                self._action_waits_for(task_id, key, str(e))
             except ServiceError as e:
                 self.events.emit("notify_pending", task_id=task_id, action=key, reason=str(e))
                 unwell.add(side)  # still unwell; the next tick tries again
 
+    def _unredoable(self, task_id: str, key: str, kind: str, reason: str) -> None:
+        """A journal entry that can never be done as written. A thread reply is never dropped (review.retry_reply
+        says why): it waits, its text kept. Anything else ends, said with action_refused."""
+        if kind == "reply":
+            self._action_waits_for(task_id, key, reason)
+        else:
+            self._action_refused(task_id, key, kind, reason)
+
+    def _action_waits_for(self, task_id: str, key: str, reason: str) -> None:
+        if self._action_waits.get(key) != reason:  # said when the reason changes, not on every tick
+            self._action_waits[key] = reason
+            self.events.emit("action_waits", task_id=task_id, action=key, reason=reason[:300])
+
     def _action_refused(self, task_id: str, key: str, kind: str, reason: str) -> None:
         self.events.emit("action_refused", task_id=task_id, action=key, kind=kind, reason=reason[:300])
-        self.store.action_done(key, "refused")
+        # A comment's result is its id and time, read by those who follow it: a refused one has none.
+        self.store.action_done(key, None if kind == "comment" else "refused")
 
     # -- taking a task --------------------------------------------------------------------------
 

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from pydantic import ValidationError
 
 from arceus_runner.http import ServiceError
 
-from .test_delivery import World
+from .test_delivery import World, take
 from .test_research import ask, researched, write_answer
 from .test_review import close, later, no_real_tools, published, sends, two_mrs  # noqa: F401  (autouse)
 
@@ -112,6 +114,23 @@ def test_a_tag_youtrack_does_not_have_is_skipped_and_the_rest_goes_on(tmp_path, 
     assert refused["tag"] == "no such tag" and "not found" in refused["reason"]
     later(w)
     assert len(w.events_named("ticket_tag_refused")) == 1                    # not tried on every tick
+    [ended] = w.events_named("action_refused")
+    assert ended["kind"] == "step_tag" and "no such tag" in ended["reason"]
+
+
+def test_a_step_tag_on_a_ticket_youtrack_answers_404_for_waits_and_goes_on_once_it_is_seen_again(w):
+    take(w)
+    d = w.runner.delivery
+    w.store.action_intent("ACME-1:tags_on:x:add:t", "ACME-1", "step_tag",
+                          json.dumps({"tag": READY, "add": True, "step": "merged"}))
+    w.store.action_intent("ACME-1:comment:after", "ACME-1", "comment", json.dumps({"kind": "after", "text": "hi"}))
+    w.yt.fail_once[("POST", "/api/issues/2-1/tags")] = 404
+    d.retry_pending()
+    assert w.store.action("ACME-1:tags_on:x:add:t")[0] == "intent" and READY not in w.yt.issue_tags["2-1"]
+    assert w.store.action("ACME-1:comment:after")[0] == "done"           # the next one went in the same pass
+    assert len(w.events_named("action_waits")) == 1 and not w.events_named("ticket_tag_refused")
+    d.retry_pending()                                                     # the ticket is seen again
+    assert w.store.action("ACME-1:tags_on:x:add:t")[0] == "done" and READY in w.yt.issue_tags["2-1"]
 
 
 def test_merged_next_to_closed_ends_the_task_without_the_tags(w):

@@ -2576,19 +2576,30 @@ def _journal_merge(w, iid: int, sha: str, key: str) -> None:
     w.store.action_intent(key, "ACME-1", "merge", json.dumps(data))
 
 
-def test_a_merge_request_the_host_answers_404_for_is_refused_and_the_next_one_merges(w):
+def _merge_tagged(w) -> str:
     take(w)
     _merge_tag(w, "j.doe")
     sha = w.gl.head_sha = w.agent_commits()
     w.settle("ACME-1", "waiting_review")
     w.tick()
     assert len(w.gl.merge_requests) == 1
+    return sha
+
+
+def test_a_merge_request_the_host_answers_404_for_is_refused_and_the_next_one_merges(w):
+    sha = _merge_tagged(w)
+    w.gl.mrs.append({**w.gl.mrs[0], "iid": w.gl.mrs[0]["iid"] + 1})  # a second MR, another merge request
+    second = w.gl.mrs[1]["iid"]
     _journal_merge(w, 999, sha, "ACME-1:merge:gone")
-    _journal_merge(w, w.gl.mrs[0]["iid"], sha, "ACME-1:merge:again")
+    _journal_merge(w, second, sha, "ACME-1:merge:second")
+    w.yt.fail_once[("GET", "/api/issues/2-1/comments")] = 404  # and the tracker cannot read the ticket's comments
     w.runner.delivery.retry_pending()
-    assert w.store.action("ACME-1:merge:gone")[0] == "done" and w.store.action("ACME-1:merge:again")[0] == "done"
-    assert len(w.gl.merge_requests) == 2  # the one after the 404 went on in the same pass
-    assert any("https://gl/mr/999 not set to merge (the merge request cannot be read" in t for t in w.bot_comments())
+    assert w.store.action("ACME-1:merge:gone")[0] == "done" and w.store.action("ACME-1:merge:second")[0] == "done"
+    assert [iid for iid, _ in w.gl.merge_requests][-1] == second  # the next MR went on in the same pass
+    assert any(e["action"].endswith(":999:" + sha[:10]) for e in w.events_named("notify_pending"))
+    w.runner.delivery.retry_pending()  # the refusal's comment, journaled with it, goes out with the tracker's updates
+    assert len([t for t in w.bot_comments() if "https://gl/mr/999 not set to merge (the merge request cannot be "
+                                                "read" in t]) == 1
 
 
 def test_the_ticket_hears_of_a_merge_even_when_the_runner_stopped_right_after_setting_it(w, monkeypatch):
@@ -2614,6 +2625,28 @@ def test_the_ticket_hears_of_a_merge_even_when_the_runner_stopped_right_after_se
     assert len(w.gl.merge_requests) == 1
 
 
+def test_a_stop_between_a_merges_result_and_its_comment_keeps_neither_and_the_retry_says_it_once(w, monkeypatch):
+    _merge_tagged(w)
+    other = "a" * 40  # a commit the MR no longer has: refused, with a comment of its own
+    _journal_merge(w, w.gl.mrs[0]["iid"], other, "ACME-1:merge:again")
+    store = w.store
+    real = store.action_intent
+
+    def stop_at_the_comment(key, *a, **kw):
+        if ":comment:merge:" in key:
+            raise KeyboardInterrupt("stopped")
+        return real(key, *a, **kw)
+    monkeypatch.setattr(store, "action_intent", stop_at_the_comment)
+    with pytest.raises(KeyboardInterrupt):
+        w.runner.delivery.retry_pending()
+    assert store.action("ACME-1:merge:again")[0] == "intent"  # its result rolled back with the comment's entry
+    monkeypatch.undo()
+    w.runner.delivery.retry_pending()
+    w.runner.delivery.retry_pending()
+    assert store.action("ACME-1:merge:again")[0] == "done"
+    assert len([t for t in w.bot_comments() if f":{other[:10]}]" in t and "commits the review did not see" in t]) == 1
+
+
 def test_a_tag_the_tracker_no_longer_has_is_refused_and_the_updates_after_it_go_out(w):
     take(w)
     w.store.action_intent("ACME-1:tag:x", "ACME-1", "tag", json.dumps({"tag": "renamed-tag"}))
@@ -2623,6 +2656,17 @@ def test_a_tag_the_tracker_no_longer_has_is_refused_and_the_updates_after_it_go_
     assert w.store.action("ACME-1:comment:after")[0] == "done" and any("[arceus:after]" in t for t in w.bot_comments())
     [ev] = w.events_named("action_refused")
     assert ev["kind"] == "tag" and "renamed-tag" in ev["reason"]
+
+
+def test_a_comment_the_tracker_rejects_ends_without_an_id_and_asking_for_it_again_posts_nothing(w):
+    take(w)
+    task = w.store.task("ACME-1")
+    w.store.action_intent("ACME-1:comment:bad", "ACME-1", "comment", json.dumps({"kind": "bad", "text": "x"}))
+    w.yt.fail_once[("POST", "/api/issues/2-1/comments")] = 400
+    w.runner.delivery.retry_pending()
+    assert w.store.action("ACME-1:comment:bad") == ("done", None)
+    assert w.runner.delivery.comment_once(task, "bad", "x") is None
+    assert not any("[arceus:bad]" in t for t in w.bot_comments())
 
 
 def test_a_ticket_the_tracker_answers_404_for_holds_back_only_its_own_update(w):
@@ -2643,12 +2687,18 @@ def test_an_unreadable_journal_entry_is_refused_and_other_steps_entries_are_left
     take(w)
     w.store.action_intent("ACME-1:comment:list", "ACME-1", "comment", "[1, 2]")
     w.store.action_intent("ACME-1:comment:broken", "ACME-1", "comment", "{not json")
+    w.store.action_intent("ACME-1:tag:empty", "ACME-1", "tag", "")
+    w.store.action_intent("ACME-1:state:none", "ACME-1", "state", None)
+    w.store.action_intent("ACME-1:reply:s1", "ACME-1", "reply", "{not json")  # a reply is never dropped
     w.store.action_intent("ACME-1:attach:x", "ACME-1", "attach", "plan.pdf")  # followed by the step that wrote it
     w.runner.delivery.retry_pending()
-    assert w.store.action("ACME-1:comment:list") == ("done", "refused")
-    assert w.store.action("ACME-1:comment:broken") == ("done", "refused")
+    assert w.store.action("ACME-1:comment:list") == ("done", None)
+    assert w.store.action("ACME-1:comment:broken") == ("done", None)
+    assert w.store.action("ACME-1:tag:empty") == ("done", "refused")
+    assert w.store.action("ACME-1:state:none") == ("done", "refused")
+    assert w.store.action("ACME-1:reply:s1") == ("intent", "{not json")
     assert w.store.action("ACME-1:attach:x") == ("intent", "plan.pdf")
-    assert len(w.events_named("action_refused")) == 2
+    assert len(w.events_named("action_refused")) == 4 and len(w.events_named("action_waits")) == 1
 
 
 def test_a_disk_error_while_following_a_task_is_said_and_the_tick_goes_on(w, monkeypatch):
@@ -2657,6 +2707,21 @@ def test_a_disk_error_while_following_a_task_is_said_and_the_tick_goes_on(w, mon
     monkeypatch.setattr(d, "_reconcile", lambda task: (_ for _ in ()).throw(OSError(28, "No space left on device")))
     d.reconcile()
     assert "No space left" in w.events_named("reconcile_failed")[-1]["reason"]
+
+
+def test_a_disk_error_redoing_one_journal_entry_leaves_it_waiting_and_the_rest_go_on(w, monkeypatch):
+    take(w)
+    d = w.runner.delivery
+    w.store.action_intent("ACME-1:comment:disk", "ACME-1", "comment", json.dumps({"kind": "disk", "text": "a"}))
+    w.store.action_intent("ACME-1:tag:ok", "ACME-1", "tag", json.dumps({"tag": "agent-failed"}))
+    real = d.comment_once
+    monkeypatch.setattr(d, "comment_once", lambda task, kind, text: (_ for _ in ()).throw(OSError(28, "No space"))
+                        if kind == "disk" else real(task, kind, text))
+    started = []
+    monkeypatch.setattr(d, "_reconcile", lambda task: started.append(task.task_id))
+    d.reconcile()
+    assert w.store.action("ACME-1:comment:disk")[0] == "intent" and w.store.action("ACME-1:tag:ok")[0] == "done"
+    assert "No space" in w.events_named("action_waits")[-1]["reason"] and started == ["ACME-1"]
 
 
 def test_the_example_notes_and_instructions_give_the_agent_no_words_about_a_team():
