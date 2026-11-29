@@ -296,19 +296,37 @@ def test_run_reports_to_the_slack_webhook_and_keeps_its_url_out_of_the_log(cfg, 
 
 
 def test_the_credentials_file_is_never_readable_by_others_even_while_it_is_written(tmp_path, monkeypatch):
+    """The mode of the file the token is written to, at the moment the token is in it, whichever way it is written
+    (Path.write_text, or a descriptor opened by hand), under the usual umask 022."""
     import os
-    from arceus_runner import gitops
-    modes = []
-    real = os.fdopen
+    from pathlib import Path
+    seen = []
+    write_text, fdopen = Path.write_text, os.fdopen
 
-    def seen(fd, *a, **kw):
-        modes.append(os.fstat(fd).st_mode & 0o777)
-        return real(fd, *a, **kw)
-    monkeypatch.setattr(gitops.os, "fdopen", seen)
-    monkeypatch.setattr(gitops.os, "umask", os.umask)
+    def text_written(self, data, *a, **kw):
+        n = write_text(self, data, *a, **kw)
+        if "tok" in data:
+            seen.append(self.stat().st_mode & 0o777)
+        return n
+
+    def opened(fd, *a, **kw):
+        f = fdopen(fd, *a, **kw)
+        real_write = f.write
+
+        def write(data):
+            n = real_write(data)
+            if "tok" in data:
+                f.flush()
+                seen.append(os.fstat(fd).st_mode & 0o777)
+            return n
+        f.write = write
+        return f
+    monkeypatch.setattr(Path, "write_text", text_written)
+    monkeypatch.setattr(os, "fdopen", opened)
     old = os.umask(0o022)
     try:
-        assert gitops.write_git_credentials("https://gitlab.example.com", "bot", "tok", home=tmp_path)
+        from arceus_runner.gitops import write_git_credentials
+        assert write_git_credentials("https://gitlab.example.com", "bot", "tok", home=tmp_path)
     finally:
         os.umask(old)
-    assert modes == [0o600] and (tmp_path / ".git-credentials").stat().st_mode & 0o777 == 0o600
+    assert seen == [0o600] and (tmp_path / ".git-credentials").stat().st_mode & 0o777 == 0o600
