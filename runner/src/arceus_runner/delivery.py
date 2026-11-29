@@ -95,6 +95,8 @@ CONTINUE = "/continue"  # a comment that starts with this, from someone allowed,
 # Which client a journaled action goes through: one that fails holds back only its own actions (retry_pending).
 # Reactions have their own client on the code host (GitLabHost.reactions_client); the rest go to the tracker.
 ACTION_CLIENTS = {"reply": "code_host", "mr_react": "reactions", "merge": "code_host"}
+# The journal's kinds retry_pending redoes; the others are followed by the steps that write them.
+RETRIED = frozenset(("comment", "tag", "untag", "step_tag", "state", "reply", "react", "mr_react", "merge"))
 TAKEN = "eyes"  # the reaction on a command the runner took: the person sees it was seen and will be done
 
 
@@ -125,6 +127,7 @@ class Delivery:
         self.now = now
         self._skipped: set[tuple[str, str]] = set()  # (issue key, tag event) not takeable: not tried again
         self._engine_seen: dict[str, tuple] = {}  # task id → the engine's state last written as engine_state
+        self._action_waits: dict[str, str] = {}  # journal key → why it waits, said once (retry_pending)
         self.published: set[str] = set()  # tasks published since the loop last read their MRs (loop.tick)
         # (task id, comment ids) → the files as fetched, and what the tracker said of them: a follow-up that waits
         # for the workspace is not downloaded again on every tick.
@@ -227,10 +230,17 @@ class Delivery:
 
     def _arm_merge(self, task: Task, key: str, data: dict) -> None:
         """Set one journaled MR to merge when green, after checking it is still the reviewed change into the
-        default branch. A refusal (by these checks or by the host) is final and said on the ticket; a host that is
-        unwell raises ServiceError and the journal entry waits for the next try."""
-        st = self.host.mr_status(data["repo_id"], data["iid"])
-        if st.state == "merged":
+        default branch. A refusal (by these checks or by the host, or a merge request the host answers 404 for) is
+        final and said on the ticket; a host that is unwell raises ServiceError and the journal entry waits for the
+        next try. The result and the ticket comment that tells it are journaled together, so a crash between them
+        still says it."""
+        try:
+            st = self.host.mr_status(data["repo_id"], data["iid"])
+        except NotFound as e:
+            st, result = None, f"refused: the merge request cannot be read ({str(e)[:200]})"
+        if st is None:
+            pass  # result is set above
+        elif st.state == "merged":
             result = "merged"
         elif st.state != "opened":
             result = "refused: the merge request is closed"
@@ -244,15 +254,19 @@ class Delivery:
                 result = "set"
             except (BadRequest, NotFound) as e:
                 result = f"refused: {str(e)[:300]}"
-        self.store.action_done(key, json.dumps({"result": result, "by": data["by"]}))
+        said = {"set": "merges into the default branch as soon as its pipeline passes",
+                "merged": "is already merged"}.get(result, f"not set to merge ({result.removeprefix('refused: ')})")
+        kind = f"merge:{key_part(data['repo_id'])}:{key_part(data['iid'])}:{data['sha'][:10]}"
+        text = (f"Asked by {data['by']} with `{data['tag']}`: {data['url']} {said}. What the default branch deploys "
+                f"by itself (dev) follows its merge.")
+        with self.store.transaction():
+            self.store.action_done(key, json.dumps({"result": result, "by": data["by"]}))
+            self.store.action_intent(f"{task.task_id}:comment:{kind}", task.task_id, "comment",
+                                     json.dumps({"kind": kind, "text": text}))
         self.events.emit("merge_when_green" if result in ("set", "merged") else "merge_when_green_refused",
                          task_id=task.task_id, repo=data["repo"], mr_iid=data["iid"], sha=data["sha"],
                          detail=None if result == "set" else result)
-        said = {"set": "merges into the default branch as soon as its pipeline passes",
-                "merged": "is already merged"}.get(result, f"not set to merge ({result.removeprefix('refused: ')})")
-        self.comment_once(task, f"merge:{key_part(data['repo_id'])}:{key_part(data['iid'])}:{data['sha'][:10]}",
-                          f"Asked by {data['by']} with `{data['tag']}`: {data['url']} {said}. What the default "
-                          f"branch deploys by itself (dev) follows its merge.")
+        self.comment_once(task, kind, text)
 
     def comment_once(self, task: Task, kind: str, text: str) -> tuple[str, int] | None:
         """Post a comment unless it is already there. Returns (id, created ms) of the comment."""
@@ -328,14 +342,24 @@ class Delivery:
 
     def retry_pending(self) -> None:
         """Finish ticket and merge request updates that a failure or a crash left half done. A service that fails
-        keeps the rest of its own updates waiting, in their order, for the next tick; the others go on."""
+        keeps the rest of its own updates waiting, in their order, for the next tick; the others go on. One update
+        the service refuses for good (a tag it does not have, a request it rejects) or that cannot be redone (an
+        unreadable journal entry) ends with an event; one whose object the service answers 404 for waits
+        alone, since a 404 does not tell a deleted ticket from one the bot may no longer see. The journal's other
+        kinds belong to the steps that wrote them and are left to those."""
         unwell: set[str] = set()
         for key, task_id, kind, payload in self.store.pending_actions():
             side = ACTION_CLIENTS.get(kind, "tracker")
             task = self.store.task(task_id)
-            if not task or not payload or side in unwell:
+            if kind not in RETRIED or not task or not payload or side in unwell:
                 continue
-            data = json.loads(payload)
+            try:
+                data = json.loads(payload)
+                if not isinstance(data, dict):
+                    raise ValueError(f"a journal entry is a JSON object, not {type(data).__name__}")
+            except ValueError as e:
+                self._action_refused(task_id, key, kind, f"unreadable journal entry: {e}")
+                continue
             try:
                 if kind == "comment":
                     self.comment_once(task, data["kind"], data["text"])
@@ -351,8 +375,9 @@ class Delivery:
                     if task.state in data.get("while", [task.state]):  # never move a ticket back past a later step
                         self.tracker.set_state(task.issue_db_id, data["state"])
                     self.store.action_done(key)
-                elif kind == "reply" and getattr(self, "review", None):
-                    self.review.retry_reply(task, key, data)
+                elif kind == "reply":
+                    if self.review:  # always there in live mode (loop.Loop); a bare Delivery leaves replies be
+                        self.review.retry_reply(task, key, data)
                 elif kind == "react":
                     if react := getattr(self.tracker, "react", None):
                         try:
@@ -365,9 +390,19 @@ class Delivery:
                     self.react_mr(task_id, key, data)
                 elif kind == "merge":
                     self._arm_merge(task, key, data)
+            except (LookupError, BadRequest) as e:  # a tag the tracker does not have, a request it rejects
+                self._action_refused(task_id, key, kind, str(e))
+            except NotFound as e:
+                if self._action_waits.get(key) != str(e):  # said when the reason changes, not on every tick
+                    self._action_waits[key] = str(e)
+                    self.events.emit("action_waits", task_id=task_id, action=key, reason=str(e)[:300])
             except ServiceError as e:
                 self.events.emit("notify_pending", task_id=task_id, action=key, reason=str(e))
                 unwell.add(side)  # still unwell; the next tick tries again
+
+    def _action_refused(self, task_id: str, key: str, kind: str, reason: str) -> None:
+        self.events.emit("action_refused", task_id=task_id, action=key, kind=kind, reason=reason[:300])
+        self.store.action_done(key, "refused")
 
     # -- taking a task --------------------------------------------------------------------------
 
@@ -698,7 +733,7 @@ class Delivery:
         for task in self.store.tasks("claimed", "dispatched", "publishing"):
             try:
                 self._reconcile(task)
-            except (ServiceError, EngineError, GitError) as e:
+            except (ServiceError, EngineError, GitError, OSError) as e:  # OSError: a full disk, a file it may not write
                 self.events.emit("reconcile_failed", task_id=task.task_id, reason=str(e))
 
     def _reconcile(self, task: Task) -> None:
@@ -1639,7 +1674,7 @@ class Delivery:
                         self.store.consume_signal(f"yt-{answer.id}", task.task_id, "ticket", answer.author,
                                                   answer.text, self.now().isoformat(), "answer")
                     self.retry_pending()  # takes the needs-input tag off now, or on a later tick
-            except (ServiceError, EngineError, GitError) as e:
+            except (ServiceError, EngineError, GitError, OSError) as e:  # OSError: a full disk, a file it may not write
                 self.events.emit("reconcile_failed", task_id=task.task_id, reason=str(e))
 
     # -- picking a failed task up again ---------------------------------------------------------
@@ -1692,7 +1727,7 @@ class Delivery:
                 return  # the workspace is shared: wait until the running task is over
             try:
                 self._send_continue(task, key, data)
-            except (ServiceError, EngineError, GitError) as e:
+            except (ServiceError, EngineError, GitError, OSError) as e:  # OSError: a full disk, a file it may not write
                 self.events.emit("reconcile_failed", task_id=task.task_id, reason=str(e))
             return  # one at a time
 

@@ -2570,6 +2570,95 @@ def test_a_merge_the_host_could_not_take_now_is_tried_again(w):
     assert len(w.gl.merge_requests) == 1 and len(calls) == 2
 
 
+def _journal_merge(w, iid: int, sha: str, key: str) -> None:
+    data = {"repo_id": w.gl.mrs[0]["project_id"], "repo": "acme-platform", "iid": iid, "url": f"https://gl/mr/{iid}",
+            "sha": sha, "target": "main", "by": "j.doe", "tag": "agent-merge"}
+    w.store.action_intent(key, "ACME-1", "merge", json.dumps(data))
+
+
+def test_a_merge_request_the_host_answers_404_for_is_refused_and_the_next_one_merges(w):
+    take(w)
+    _merge_tag(w, "j.doe")
+    sha = w.gl.head_sha = w.agent_commits()
+    w.settle("ACME-1", "waiting_review")
+    w.tick()
+    assert len(w.gl.merge_requests) == 1
+    _journal_merge(w, 999, sha, "ACME-1:merge:gone")
+    _journal_merge(w, w.gl.mrs[0]["iid"], sha, "ACME-1:merge:again")
+    w.runner.delivery.retry_pending()
+    assert w.store.action("ACME-1:merge:gone")[0] == "done" and w.store.action("ACME-1:merge:again")[0] == "done"
+    assert len(w.gl.merge_requests) == 2  # the one after the 404 went on in the same pass
+    assert any("https://gl/mr/999 not set to merge (the merge request cannot be read" in t for t in w.bot_comments())
+
+
+def test_the_ticket_hears_of_a_merge_even_when_the_runner_stopped_right_after_setting_it(w, monkeypatch):
+    take(w)
+    _merge_tag(w, "j.doe")
+    w.gl.head_sha = w.agent_commits()
+    w.settle("ACME-1", "waiting_review")
+    d = w.runner.delivery
+    real = d.comment_once
+
+    def stop_before_the_merge_comment(task, kind, text):
+        if kind.startswith("merge:"):
+            raise KeyboardInterrupt("stopped")
+        return real(task, kind, text)
+    monkeypatch.setattr(d, "comment_once", stop_before_the_merge_comment)
+    with pytest.raises(KeyboardInterrupt):
+        w.tick()
+    assert len(w.gl.merge_requests) == 1 and not any("as soon as its pipeline passes" in t for t in w.bot_comments())
+    monkeypatch.undo()
+    d.retry_pending()  # the next start: the comment journaled with the merge's result goes out
+    d.retry_pending()
+    assert len([t for t in w.bot_comments() if "as soon as its pipeline passes" in t]) == 1
+    assert len(w.gl.merge_requests) == 1
+
+
+def test_a_tag_the_tracker_no_longer_has_is_refused_and_the_updates_after_it_go_out(w):
+    take(w)
+    w.store.action_intent("ACME-1:tag:x", "ACME-1", "tag", json.dumps({"tag": "renamed-tag"}))
+    w.store.action_intent("ACME-1:comment:after", "ACME-1", "comment", json.dumps({"kind": "after", "text": "hi"}))
+    w.tick()
+    assert w.store.action("ACME-1:tag:x") == ("done", "refused")
+    assert w.store.action("ACME-1:comment:after")[0] == "done" and any("[arceus:after]" in t for t in w.bot_comments())
+    [ev] = w.events_named("action_refused")
+    assert ev["kind"] == "tag" and "renamed-tag" in ev["reason"]
+
+
+def test_a_ticket_the_tracker_answers_404_for_holds_back_only_its_own_update(w):
+    take(w)
+    w.store.action_intent("ACME-1:comment:lost", "ACME-1", "comment", json.dumps({"kind": "lost", "text": "a"}))
+    w.store.action_intent("ACME-1:tag:ok", "ACME-1", "tag", json.dumps({"tag": "agent-failed"}))
+    w.yt.fail_once[("GET", "/api/issues/2-1/comments")] = 404
+    d = w.runner.delivery
+    d.retry_pending()
+    assert w.store.action("ACME-1:comment:lost")[0] == "intent"  # a 404 proves no deletion: it waits
+    assert w.store.action("ACME-1:tag:ok")[0] == "done" and "agent-failed" in w.yt.issue_tags["2-1"]
+    assert len(w.events_named("action_waits")) == 1 and not w.events_named("notify_pending")
+    d.retry_pending()
+    assert w.store.action("ACME-1:comment:lost")[0] == "done"
+
+
+def test_an_unreadable_journal_entry_is_refused_and_other_steps_entries_are_left_alone(w):
+    take(w)
+    w.store.action_intent("ACME-1:comment:list", "ACME-1", "comment", "[1, 2]")
+    w.store.action_intent("ACME-1:comment:broken", "ACME-1", "comment", "{not json")
+    w.store.action_intent("ACME-1:attach:x", "ACME-1", "attach", "plan.pdf")  # followed by the step that wrote it
+    w.runner.delivery.retry_pending()
+    assert w.store.action("ACME-1:comment:list") == ("done", "refused")
+    assert w.store.action("ACME-1:comment:broken") == ("done", "refused")
+    assert w.store.action("ACME-1:attach:x") == ("intent", "plan.pdf")
+    assert len(w.events_named("action_refused")) == 2
+
+
+def test_a_disk_error_while_following_a_task_is_said_and_the_tick_goes_on(w, monkeypatch):
+    take(w)
+    d = w.runner.delivery
+    monkeypatch.setattr(d, "_reconcile", lambda task: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    d.reconcile()
+    assert "No space left" in w.events_named("reconcile_failed")[-1]["reason"]
+
+
 def test_the_example_notes_and_instructions_give_the_agent_no_words_about_a_team():
     """The templates in config/ reach the agent as their loaders read them, the guidance in comments left out."""
     from arceus_runner.texts import project_notes

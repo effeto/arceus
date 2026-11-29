@@ -2901,3 +2901,14 @@ def test_a_review_a_test_run_and_a_new_ticket_waiting_together_take_the_workspac
     finally:
         w.events.close()
         w.store.close()
+
+
+def test_a_disk_error_in_one_review_step_is_said_and_the_tick_goes_on(w, monkeypatch):
+    from types import SimpleNamespace
+    agent = w.runner.reviewer
+    row = SimpleNamespace(id="r-1", task_id="ACME-1", state="running")
+    monkeypatch.setattr(agent.store, "reviews", lambda *states: [row])
+    monkeypatch.setattr(agent, "_follow", lambda r: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    agent.reconcile()
+    [ev] = w.events_named("review_step_failed")
+    assert ev["step"] == "running" and "No space left" in ev["reason"]

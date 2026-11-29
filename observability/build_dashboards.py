@@ -300,7 +300,8 @@ def tasks_dashboard():
                                   '| json reason="reason" [$__range]))', grid(14, 4, 10, 9), ds=LOKI,
               rename={"reason": "Reason", "Value #A": "Tasks", "Value": "Tasks"}, legend="No failures in this period"),
         logs("Task timeline", '{source="runner", event=~"task_.*|pushed|mr_ready|answer_sent|attempt_resumed|'
-                              'trigger_rejected|issue_skipped|notify_pending|reconcile_failed|claim_refused|review_.*|mr_state|'
+                              'trigger_rejected|issue_skipped|notify_pending|action_refused|action_waits|reconcile_failed|claim_refused|'
+                              'review_.*|mr_state|'
                               'branch_.*"}' + RUNNER_LINE,
              grid(0, 13, 14, 14), desc="Every step the runner took for tickets, newest first."),
         logs("Engine events", '{source="bulava"}' + BULAVA_LINE, grid(14, 13, 10, 14),

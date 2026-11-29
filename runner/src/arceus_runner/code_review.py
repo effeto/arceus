@@ -819,7 +819,7 @@ class ReviewAgent:
                 return
             try:
                 self._prepare(row, task)
-            except (ServiceError, EngineError, GitError) as e:
+            except (ServiceError, EngineError, GitError, OSError) as e:  # OSError: a full disk, a file it may not write
                 self.events.emit("review_step_failed", task_id=row.task_id, review=row.id, step="prepare",
                                  reason=str(e))
             return  # one at a time
@@ -998,7 +998,7 @@ class ReviewAgent:
                     self._restore(row)
                 else:
                     self._publish(row)
-            except (ServiceError, EngineError, GitError) as e:
+            except (ServiceError, EngineError, GitError, OSError) as e:  # OSError: a full disk, a file it may not write
                 self.events.emit("review_step_failed", task_id=row.task_id, review=row.id, step=row.state,
                                  reason=str(e))
 

@@ -28,7 +28,7 @@ loki.process "runner" {
   // engine_step carries the engine's own step state: failed is an error, a wait or a retry a warning.
   stage.template {
     source   = "level"
-    template = "{{ if or (eq .event \"task_failed\") (eq .event \"tick_failed\") (eq .event \"reconcile_failed\") (eq .event \"review_poll_failed\") (and (eq .event \"engine_step\") (eq .state \"failed\")) (and (eq .event \"engine_call_finished\") (eq .result \"error\")) }}error{{ else if or (eq .event \"trigger_rejected\") (eq .event \"notify_pending\") (eq .event \"service_paused\") (eq .event \"request_failed\") (eq .event \"agent_quiet\") (eq .event \"progress_unreadable\") (and (eq .event \"engine_step\") (or (eq .state \"waiting\") (eq .state \"parked\") (eq .state \"retrying\") (eq .state \"unavailable\"))) }}warning{{ else }}info{{ end }}"
+    template = "{{ if or (eq .event \"task_failed\") (eq .event \"tick_failed\") (eq .event \"reconcile_failed\") (eq .event \"review_poll_failed\") (and (eq .event \"engine_step\") (eq .state \"failed\")) (and (eq .event \"engine_call_finished\") (eq .result \"error\")) }}error{{ else if or (eq .event \"trigger_rejected\") (eq .event \"notify_pending\") (eq .event \"action_refused\") (eq .event \"action_waits\") (eq .event \"service_paused\") (eq .event \"request_failed\") (eq .event \"agent_quiet\") (eq .event \"progress_unreadable\") (and (eq .event \"engine_step\") (or (eq .state \"waiting\") (eq .state \"parked\") (eq .state \"retrying\") (eq .state \"unavailable\"))) }}warning{{ else }}info{{ end }}"
   }
   stage.labels {
     values = {event = "", level = ""}
