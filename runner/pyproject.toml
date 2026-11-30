@@ -12,6 +12,7 @@ dependencies = [
   "pydantic>=2.10,<3",
   "PyYAML>=6.0,<7",
   "prometheus-client>=0.26,<0.27",
+  "google-auth[requests]>=2.40,<3",
 ]
 
 [project.optional-dependencies]
@@ -27,6 +28,7 @@ console = [
 
 [project.scripts]
 arceus-runner = "arceus_runner.cli:main"
+arceus-comments-mcp = "arceus_runner.comments_mcp:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

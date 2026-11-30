@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from arceus_runner.config import Config
-from arceus_runner.engine import Engine, google_key
+from arceus_runner.engine import Engine, mcp_secrets
 
 from .conftest import example_raw
 
@@ -42,4 +42,4 @@ def test_without_it_nothing_changes(tmp_path):
     engine = _engine(tmp_path, _mcp(tmp_path, with_google=False))
     assert "SUPERVISOR_ALLOW_TOOLS" not in engine.env()
     assert not [p for p in engine.secret_paths() if p.is_relative_to(tmp_path / "google")]
-    assert google_key(tmp_path / "missing.json") is None and google_key(None) is None
+    assert mcp_secrets(tmp_path / "missing.json") == {} and mcp_secrets(None) == {}

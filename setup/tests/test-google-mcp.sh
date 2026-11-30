@@ -14,6 +14,7 @@ eval "$(sed -n '/^mcp_json() {/,/^}/p' "$HERE/../setup.sh")"
 type mcp_json >/dev/null || { echo "FAIL mcp_json is not in setup.sh"; exit 1; }
 
 TOOLS=/opt/agent-tools GOOGLE_MCP=/opt/agent-tools/workspace-mcp GOOGLE_DIR="$T/google" WORKSPACE_MCP_VERSION=2.3.0
+RUNNER_OPT=/opt/arceus-runner FIGMA_DIR="$T/figma"
 mkdir -p "$GOOGLE_DIR"
 
 mcp_json > "$T/without.json"
@@ -23,7 +24,8 @@ echo '{"type":"service_account","client_email":"agent@proj.iam.gserviceaccount.c
   > "$GOOGLE_DIR/service-account.json"
 mcp_json > "$T/with.json"
 g() { jq -c "$1" "$T/with.json"; }
-check "with the key: the google server next to the browser" '[ "$(g ".mcpServers | keys")" = "[\"browser\",\"google\"]" ]'
+check "with the key: the google and comments servers next to the browser" \
+  '[ "$(g ".mcpServers | keys")" = "[\"browser\",\"comments\",\"google\"]" ]'
 check "it is the pinned install" '[ "$(g ".mcpServers.google.command")" = "\"/opt/agent-tools/workspace-mcp/bin/workspace-mcp\"" ]'
 check "read-only, only Sheets, Docs and Drive" \
   '[ "$(g "[.mcpServers.google.args[] | select(. == \"--read-only\")] | length")" = 1 ] \
