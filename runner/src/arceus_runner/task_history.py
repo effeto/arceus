@@ -122,7 +122,7 @@ class View:
     started: str               # when the attempt started, as clock() gives it
     attempt: int               # the engine's attempt number; above 1 the heading names it
     calls: int
-    actions: list[Line] = field(default_factory=list)  # newest first; empty once the task is over
+    actions: list[Line] = field(default_factory=list)  # oldest first; empty once the task is over
     show_actions: bool = False  # the block of latest actions is shown: the task is not over and the agent acted
     steps: list[Line] = field(default_factory=list)    # oldest first
     working: bool = False      # the agent has used tools in this attempt
@@ -144,7 +144,9 @@ def view(task: Task, h: dict, tz: ZoneInfo, now: float) -> View:
              calls=int(h.get("calls") or 0),
              working=int(h.get("calls") or 0) > 0 or any(float(r[0]) >= epoch(task.attempt_started) for r in recent))
     if task.active or task.state in WAITING:
-        v.actions = [Line(float(t), clock(float(t), now, tz), words) for t, _tool, words in reversed(recent) if words]
+        # In time order, like the steps; calls at the same moment keep the order the agent made them in.
+        v.actions = [Line(float(t), clock(float(t), now, tz), words)
+                     for t, _tool, words in sorted(recent, key=lambda x: float(x[0])) if words]
         v.show_actions = bool(v.actions or v.calls)
     # In time order: the engine may write a new attempt's first step before the runner records the `/continue`.
     v.steps = [Line(float(t), clock(float(t), now, tz), words)

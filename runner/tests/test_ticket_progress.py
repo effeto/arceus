@@ -375,8 +375,11 @@ def test_the_console_shows_the_comments_lines_with_the_same_times(w):
     assert any("Codex review: sent back for rework (3 remarks)" in s for s in steps)
     yesterday = (w.now - timedelta(days=1)).astimezone(w.cfg.schedule.tz).strftime("%b %d")
     assert all(x.startswith(f"- {yesterday} ") for x in steps + actions)
-    assert GL_TOKEN not in text and GL_TOKEN not in " ".join(actions) and "<redacted>" in actions[0]
-    assert actions[0].endswith("…`")
+    # Oldest first, as the agent made them, like the steps: the newest one is the last line.
+    assert [a.split(" ", 2)[2].split("`")[1] for a in actions[:5]] == [
+        f"Edit <b>part {i}</b> of the form" for i in (3, 4, 5, 6, 7)]
+    assert GL_TOKEN not in text and GL_TOKEN not in " ".join(actions) and "<redacted>" in actions[-1]
+    assert actions[-1].endswith("…`")
 
 
 @pytest.mark.parametrize("settings", [{"tracker": {"progress_comment": False}}, None])
@@ -644,7 +647,7 @@ def test_an_engine_retry_switches_the_number_start_count_and_actions_together(w)
     later(w, 6)
     title, actions, _steps = console_lines(w)
     assert "(2 tool calls in this attempt)" in title
-    assert [a.split(" ", 2)[2] for a in actions] == ["`Run the new tests`", "`Edit the new form`"]
+    assert [a.split(" ", 2)[2] for a in actions] == ["`Edit the new form`", "`Run the new tests`"]
 
 
 @pytest.mark.parametrize("restart", [False, True])
@@ -697,3 +700,19 @@ def test_steps_read_in_time_order_when_the_engine_was_quicker_than_the_runner(w)
     times = [w_.split(" ")[1] for w_ in steps]
     assert times == sorted(times) and "picked up again" in " ".join(steps)
     assert section(again(w)["text"], "**Steps:**") == steps
+
+
+def test_actions_read_in_time_order_on_the_ticket_and_the_console_alike(w):
+    """A call with no time of its own is given the time it was read; it is listed by that time, not where it was."""
+    take(w)
+    watch(w)
+    instance = running(w)
+    tool(w, instance, "Read the router", at=w.now.isoformat())
+    tool(w, instance, "Edit the form", at="")
+    tool(w, instance, "Run the tests", at=(w.now + timedelta(seconds=10)).isoformat())
+    later(w, 6)
+    text = claim(w)["text"]
+    title, actions, _steps = console_lines(w)
+    assert actions == section(text, title)
+    assert [a.split(" ", 2)[2] for a in actions] == ["`Read the router`", "`Run the tests`", "`Edit the form`"]
+    assert actions[0].split(" ")[1] < actions[-1].split(" ")[1]

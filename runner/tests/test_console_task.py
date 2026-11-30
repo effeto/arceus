@@ -775,10 +775,25 @@ def test_the_progress_card_shows_the_latest_actions_and_the_steps_in_the_runners
     assert "Codex review: sent back for rework (3 remarks)" in text and "the brief reached the agent" in text
     assert f"Times in {cfg.schedule.tz.key}" in text
     assert "<script>" not in card and "&lt;script&gt;" in card
-    # Newest action first, steps oldest first: as on the ticket.
-    assert card.index("app/views.py") < card.index("Wait for make verify")
+    # Actions and steps both oldest first, as on the ticket.
+    assert card.index("Wait for make verify") < card.index("app/views.py")
     assert card.index("taken") < card.index("Codex review")
     assert "data-quiet" not in card
+
+
+def test_actions_read_in_time_order_and_those_of_one_moment_in_the_order_they_were_made(w):
+    """A call kept out of time order (its time is when it was read) still lands in time order."""
+    now = time.time()
+    task(w.store, "ACME-12", "dispatched")
+    history(w.store, "ACME-12", now, recent=[
+        [now - 50, "Read", "Read the router"], [now - 50, "Grep", "Find the form's fields"],
+        [now - 40, "Bash", ""], [now - 5, "Bash", "Run the tests"], [now - 40, "Edit", "Edit the form"]])
+    card = progress_of(page(w, "/tasks/ACME-12/"))
+    lines = ["Read the router", "Find the form&#39;s fields", "Edit the form", "Run the tests"]
+    assert all(x in card for x in lines), card
+    assert [card.index(x) for x in lines] == sorted(card.index(x) for x in lines)
+    live = progress_of(page(w, "/tasks/ACME-12/live"))
+    assert [live.index(x) for x in lines] == sorted(live.index(x) for x in lines)
 
 
 def test_an_event_from_another_day_shows_its_date(w):
