@@ -81,6 +81,8 @@ MCP_CONFIG=/opt/bulava-local/mcp.json
 # service account's key, put there by hand, in GOOGLE_DIR.
 GOOGLE_MCP="$TOOLS/workspace-mcp"
 GOOGLE_DIR="$DATA_DIR/google"
+# The Figma token for the agent's comments (arceus_runner.comments_mcp), put there by hand, in FIGMA_DIR.
+FIGMA_DIR="$DATA_DIR/figma"
 CLAUDE_POLICY=/etc/claude-code/managed-settings.json
 UNIT=/etc/systemd/system/runner.service
 ENGINE_UNIT=/etc/systemd/system/bulava-engine.service
@@ -317,18 +319,22 @@ apply_agent_tools() {
 # what is shared with its address, the key does not expire, and the server acts as the account itself
 # (USER_GOOGLE_EMAIL is its own address; no domain-wide delegation).
 mcp_json() {
-  local google=null key="$GOOGLE_DIR/service-account.json" who
+  local google=null comments='{}' key="$GOOGLE_DIR/service-account.json" token="$FIGMA_DIR/token" who
   if [ -n "$WORKSPACE_MCP_VERSION" ] && [ -f "$key" ]; then
     who="$(jq -r 'select(.type == "service_account") | .client_email // empty' "$key" 2>/dev/null)"
     # Called inside $(...): a die here would only end the subshell, and an empty mcp.json would be written.
-    [ -n "$who" ] && google="$(jq -n --arg cmd "$GOOGLE_MCP/bin/workspace-mcp" --arg key "$key" --arg who "$who" \
+    [ -n "$who" ] && comments="$(jq -n --arg key "$key" '{GOOGLE_SERVICE_ACCOUNT_KEY_FILE: $key}')" \
+      && google="$(jq -n --arg cmd "$GOOGLE_MCP/bin/workspace-mcp" --arg key "$key" --arg who "$who" \
       '{command: $cmd, args: ["--read-only", "--tools", "sheets", "docs", "drive", "--disabled-tools", "start_google_auth"],
         env: {GOOGLE_SERVICE_ACCOUNT_KEY_FILE: $key, USER_GOOGLE_EMAIL: $who}}')"
     [ -n "$who" ] || printf '%s is not a service account key (type service_account, client_email): no Google\n' "$key" >&2
   fi
-  jq -n --arg cmd "$TOOLS/bin/chrome-devtools-mcp" --argjson google "$google" \
+  [ -s "$token" ] && comments="$(jq --arg token "$token" '. + {FIGMA_TOKEN_FILE: $token}' <<< "$comments")"
+  jq -n --arg cmd "$TOOLS/bin/chrome-devtools-mcp" --argjson google "$google" --argjson comments "$comments" \
+    --arg comments_cmd "$RUNNER_OPT/venv/bin/arceus-comments-mcp" \
     '{mcpServers: ({browser: {command: $cmd, args: ["--headless", "--isolated", "--no-usage-statistics", "--executablePath", "/usr/bin/google-chrome-stable"]}}
-                   + (if $google then {google: $google} else {} end))}'
+                   + (if $google then {google: $google} else {} end)
+                   + (if $comments != {} then {comments: {command: $comments_cmd, args: [], env: $comments}} else {} end))}'
 }
 check_mcp_config() { same_file "$MCP_CONFIG" "$(mcp_json)" 644 root:root; }
 apply_mcp_config() { put_file "$MCP_CONFIG" 644 root:root "$(mcp_json)" || true; }
@@ -337,7 +343,8 @@ check_dirs() {
   [ "$(stat -c '%U' "$ARCEUS_HOME" 2>/dev/null)" = "$RUN_USER" ] \
     && [ "$(stat -c '%U' "$WORKSPACE" 2>/dev/null)" = "$RUN_USER" ] \
     && [ "$(stat -c '%U %a' "$DATA_DIR" 2>/dev/null)" = "$RUN_USER 700" ] \
-    && [ "$(stat -c '%U %a' "$GOOGLE_DIR" 2>/dev/null)" = "$RUN_USER 700" ]
+    && [ "$(stat -c '%U %a' "$GOOGLE_DIR" 2>/dev/null)" = "$RUN_USER 700" ] \
+    && [ "$(stat -c '%U %a' "$FIGMA_DIR" 2>/dev/null)" = "$RUN_USER 700" ]
 }
 apply_dirs() {
   [ -d "$ARCEUS_HOME" ] || install -d -m 755 -o "$RUN_USER" -g "$RUN_GROUP" "$ARCEUS_HOME"
@@ -345,6 +352,7 @@ apply_dirs() {
   [ -d "$WORKSPACE" ] || install -d -m 755 -o "$RUN_USER" -g "$RUN_GROUP" "$WORKSPACE"
   install -d -m 700 -o "$RUN_USER" -g "$RUN_GROUP" "$DATA_DIR"
   install -d -m 700 -o "$RUN_USER" -g "$RUN_GROUP" "$GOOGLE_DIR"
+  install -d -m 700 -o "$RUN_USER" -g "$RUN_GROUP" "$FIGMA_DIR"
 }
 
 bulava_wanted() { [ -n "$BULAVA_SOURCE" ]; }
@@ -641,8 +649,8 @@ engine_env_lines() {
     "Environment=SUPERVISOR_CODEX_UNAVAILABLE=fail" \
     "Environment=SUPERVISOR_CODEX_UNAVAILABLE_AFTER_HOURS=3" \
     "Environment=SUPERVISOR_AUTOMATION_MCP_CONFIG=$MCP_CONFIG" \
-    "Environment=SUPERVISOR_ALLOW_TOOLS=google" \
-    "Environment=\"SUPERVISOR_SERVER_EXTRA_SECRET_PATHS=$DATA_DIR/secrets.env $DATA_DIR/bulava.env $DATA_DIR/runner.db $DATA_DIR/runner.lock $GOOGLE_DIR\"" \
+    "Environment=SUPERVISOR_ALLOW_TOOLS=google,comments" \
+    "Environment=\"SUPERVISOR_SERVER_EXTRA_SECRET_PATHS=$DATA_DIR/secrets.env $DATA_DIR/bulava.env $DATA_DIR/runner.db $DATA_DIR/runner.lock $GOOGLE_DIR $FIGMA_DIR\"" \
     "Environment=PATH=/usr/local/bin:$RUN_HOME/.local/bin:/usr/bin:/bin" \
     "Environment=DISABLE_AUTOUPDATER=1"
 }
@@ -1146,7 +1154,7 @@ console_secret_paths() {
   { console_get CONSOLE_SECRET_FILE
     find "$CONSOLE_DATA" -mindepth 1 -maxdepth 1 \( -type f -o -type d \) \( -iname '*.env' -o -iname 'secrets*' \
       -o -iname '*password*' -o -iname '*credential*' -o -iname '*.key' -o -iname '*.pem' -o -iname '*token*' \
-      -o -name google \) 2>/dev/null
+      -o -name google -o -name figma \) 2>/dev/null
   } | while IFS= read -r p; do
     case "$p" in "$CONSOLE_DATA"/*) [ -e "$p" ] && [ ! -L "$p" ] && printf '%s\n' "$p" ;; esac
   done | sort -u

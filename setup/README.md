@@ -36,13 +36,13 @@ Setup never overwrites `data/config.yaml`, `secrets.env`, `bulava.env` or `proje
 | `/opt/arceus-runner` | root, read-only | the runner's code and virtualenv; `extra/`, the wheels of `RUNNER_EXTRA_PACKAGES` from `setup.conf` (the install's own providers, [docs/integrations.md](../docs/integrations.md)), installed into that virtualenv and into the console's image |
 | `/opt/bulava/engine` | root, read-only | the Bulava engine at `BULAVA_REF`: a full commit (the default), a tag or a branch the server follows (for example `factory`). A new commit is installed by the next `sudo ./setup.sh`, never while an attempt runs (a task Bulava still records as `running` whose session is gone, `attempt_live: false`, does not hold it back). The engine's `install.sh` runs as the user and writes to their `~/.claude` (worker hooks, status line) and `~/.local/bin` |
 | `/var/lib/arceus/bulava.git` | root | a mirror of the Bulava repository that keeps every commit setup installed (`refs/arceus/<commit>`), so a pinned commit stays installable after Bulava rewrites its branches |
-| `/opt/bulava-local/mcp.json` | root | the MCP servers of the agent's sessions (`SUPERVISOR_AUTOMATION_MCP_CONFIG`): the headless browser without `npx`, and `google` once a service account's key is in place |
+| `/opt/bulava-local/mcp.json` | root | the MCP servers of the agent's sessions (`SUPERVISOR_AUTOMATION_MCP_CONFIG`): the headless browser without `npx`, `google` once a service account's key is in place, and `comments` once the key or a Figma token is |
 | `/opt/arceus-observability` | root | the Docker Compose stack for Grafana, Prometheus, Loki, Alloy and node_exporter |
 | `/etc/systemd/system/arceus-ops.*`, `arceus-ops-tick.*` | root | the host's side of the console's operations: a path unit and a oneshot that take its requests from a fixed list, and a timer that marks lost operations interrupted; the ledger is `/var/lib/arceus/ops` ([docs/console.md](../docs/console.md#operations)) |
 | `/opt/arceus-console` | root | the web console's Docker Compose project (the console and nginx), its `.env`, `nginx.conf` and `mounts.yaml` written from `config.yaml`, and the image's build folder. Only while `console.enabled` is true ([docs/console.md](../docs/console.md)) |
 | `/etc/systemd/system/bulava-engine.service` | root | the tmux server the workers run in (`tmux -L bulava`). Installed; the operator starts it, and setup keeps a running one enabled for reboots |
 | `/etc/systemd/system/runner.service` | root | the runner. `KillMode=process`: restarting it does not kill the engine's watchdogs. Installed; the operator starts it, and setup keeps a running one enabled for reboots |
-| `~/arceus/data/` | the user, 700 | `config.yaml`, `secrets.env` (600), `runner.db`, `events.jsonl`, `grafana-admin-password`; `google/` (700): the Google service account's key |
+| `~/arceus/data/` | the user, 700 | `config.yaml`, `secrets.env` (600), `runner.db`, `events.jsonl`, `grafana-admin-password`; `google/` (700): the Google service account's key; `figma/` (700): the Figma token |
 | `~/.git-credentials` | the user, 600 | the code host bot's credentials, for that host only; written by the runner at start |
 | `/var/lib/arceus/facts.json` | root | what is actually installed: OS, versions, the user, the status of each phase |
 
@@ -162,7 +162,7 @@ Teams often keep the requirements outside the ticket. The description may be onl
 
 - **The account:** a Google service account. Its key is `~/arceus/data/google/service-account.json`, and the server acts as the account itself (`USER_GOOGLE_EMAIL` is its own address; no domain-wide delegation). It reads only what is shared with its address (`…@….iam.gserviceaccount.com`, view is enough), so every document the agent needs has to be shared with it, the client's included. The key does not expire.
 - **What the agent can do:** the server runs with `--read-only --tools sheets docs drive`: sheet values with each cell's links and notes, a doc as Markdown, Drive search and files. It cannot start a sign-in of its own (`start_google_auth` is disabled).
-- **Permissions:** an unattended run may call the server (`SUPERVISOR_ALLOW_TOOLS=google`, set by both the runner and the engine unit). `~/arceus/data/google` is one of the server's secret paths, so the agent's own tools do not read the key. The server process reads it, running as the same user.
+- **Permissions:** an unattended run may call the server (`google` in `SUPERVISOR_ALLOW_TOOLS`, set by both the runner and the engine unit). `~/arceus/data/google` is one of the server's secret paths, so the agent's own tools do not read the key. The server process reads it, running as the same user.
 - **What is not checked:** what the documents say is not screened. They are the client's words.
 
 To set it up:
@@ -171,6 +171,17 @@ To set it up:
 2. Put the key at `~/arceus/data/google/service-account.json` (`chmod 600`) and run `sudo ./setup.sh`. It installs the server and adds `google` to `mcp.json`. Restart `bulava-engine` and `runner` between tasks.
 3. Share the project's planning sheet and specifications with the account's address.
 4. Tell the agent how the project keeps its documents in `project-notes.md`: which account to ask for sharing, and that a link set on a cell shows only when `read_sheet_values` is called with `include_hyperlinks`.
+
+## Comments in Google Docs and Figma
+
+The agent can comment where people read: on a quoted piece of a Google Doc (`comment_on_text`, Docs highlights the quote) and on a frame of a Figma Design file (`comment_on_frame`, the pin stays on the frame). Both come from the `comments` MCP server (`arceus_runner/comments_mcp.py`, in the runner's virtualenv). It can do nothing else: no edits, no resolving, no deleting. A quote found more than once, a link without `node-id` or a deleted layer is refused before anything is posted, and a post Google or Figma did not answer is not repeated.
+
+- **Google:** the same service account and key as above. It needs the Commenter role on the doc, view is not enough.
+- **Figma:** a personal access token of the project's Figma account on a Dev seat (a View or Collab seat gets far lower REST API limits), in `~/arceus/data/figma/token` (`chmod 600`). Scopes: `file_content:read` and `file_comments:write`. The token gets an expiry date when it is made: put a new one in place before that date. The account must be able to open the project's files.
+- **Permissions:** `comments` is in `SUPERVISOR_ALLOW_TOOLS`, and the key's and the token's folders are secret paths, so the agent's own tools do not read them. The console sees an empty folder in their place.
+- **What is not checked:** a comment is not screened before it is posted. Everyone who can open the file sees it, the client included.
+
+Setup adds `comments` to `mcp.json` once the key or the token is in place. Restart `bulava-engine` and `runner` between tasks.
 
 ## Starting
 

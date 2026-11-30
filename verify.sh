@@ -39,6 +39,8 @@ step "setup: claude and codex are only the pinned ones, the sign-ins stay" \
   bash setup/tests/test-agent-tools.sh
 step "setup: the agent's Google MCP server is read-only and acts as the service account" \
   bash setup/tests/test-google-mcp.sh
+step "setup: the agent's comments server comes with a Google key or a Figma token, and they stay in their files" \
+  bash setup/tests/test-comments-mcp.sh
 step "setup: the console sees the data folder without its secrets; nginx trusts only the given proxies" \
   bash setup/tests/test-console.sh
 step "setup: the install's own packages go into the runner, leave it with the list, and change nothing unset" \

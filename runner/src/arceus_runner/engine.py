@@ -22,6 +22,7 @@ from arceus_runner.gitops import _workspace_umask
 from arceus_runner.screening import Clearance, NotScreened
 
 TIMEOUT = 900
+SECRET_VARS = ("GOOGLE_SERVICE_ACCOUNT_KEY_FILE", "FIGMA_TOKEN_FILE")
 # What bulava.env may give the engine's commands: the models' credentials and the way out through a proxy. Nothing
 # that changes how a program starts or which program runs (BASH_ENV, LD_PRELOAD, PATH, NODE_OPTIONS, ...).
 TOKEN_VARS = re.compile(r"^(CLAUDE_CODE_OAUTH_TOKEN(_ISSUED_AT)?|ANTHROPIC_API_KEY|OPENAI_API_KEY|CODEX_API_KEY|"
@@ -70,14 +71,14 @@ def _require(clearance: Clearance, text: str, task_id: str) -> None:
         raise NotScreened(f"{task_id}: the text for the agent has no security clearance")
 
 
-def google_key(mcp_config: Path | None) -> Path | None:
-    """The service account key of the agent's `google` MCP server (setup.sh puts it into mcp.json), None when the
-    agent has no Google."""
+def mcp_secrets(mcp_config: Path | None) -> dict[str, list[Path]]:
+    """The agent's MCP servers that hold a credential (setup.sh puts them into mcp.json), each with its files."""
     try:
-        env = json.loads(mcp_config.read_text())["mcpServers"]["google"]["env"]
-        return Path(env["GOOGLE_SERVICE_ACCOUNT_KEY_FILE"])
+        servers = json.loads(mcp_config.read_text())["mcpServers"]
+        return {name: [Path(path) for var, path in servers[name].get("env", {}).items() if var in SECRET_VARS]
+                for name in ("google", "comments") if name in servers}
     except (AttributeError, OSError, ValueError, KeyError, TypeError):
-        return None
+        return {}
 
 
 def parse_reply(rc: int, stdout: str, stderr: str) -> Reply:
@@ -149,9 +150,9 @@ class Engine:
         }
         if b.mcp_config:
             env["SUPERVISOR_AUTOMATION_MCP_CONFIG"] = str(b.mcp_config)
-        if google_key(b.mcp_config):
+        if allowed := mcp_secrets(b.mcp_config):
             # A run with nobody there is refused an MCP server not named here, at its first call.
-            env["SUPERVISOR_ALLOW_TOOLS"] = "google"
+            env["SUPERVISOR_ALLOW_TOOLS"] = ",".join(allowed)
         env["SUPERVISOR_STATE_DIR"] = str(self.cfg.paths.bulava_state)
         # config.yaml is the only place the models are chosen: never ~/.config/night-shift/config.json,
         # which the engine would otherwise let outrank a choice equal to its own default.
@@ -191,8 +192,9 @@ class Engine:
 
     def secret_paths(self) -> list[Path]:
         p = self.cfg.paths
-        key = google_key(self.cfg.bulava.mcp_config)  # the Google MCP server reads it, the agent's tools never
-        return [p.secrets, p.bulava_env, p.db, p.db.with_suffix(".lock"), *([key.parent] if key else [])]
+        # The MCP servers read their keys, the agent's tools never.
+        keys = {key.parent for files in mcp_secrets(self.cfg.bulava.mcp_config).values() for key in files}
+        return [p.secrets, p.bulava_env, p.db, p.db.with_suffix(".lock"), *sorted(keys)]
 
     def _run(self, args: list[str], cwd: Path | None = None, timeout: int = TIMEOUT,
              extra_dirs: Path | None = None) -> subprocess.CompletedProcess:

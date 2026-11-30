@@ -20,7 +20,7 @@ type yaml_str console_secret_paths console_mounts console_nginx_conf >/dev/null 
 RUN_USER="$(id -un)"; RUN_GROUP="$(id -gn)"; RUN_HOME="$T/home"
 DATA_DIR="$T/home/arceus/data"; CONSOLE_APP=127.0.0.1:8180
 CONSOLE_USER="$RUN_USER"; CONSOLE_GROUP="$RUN_GROUP"; CONSOLE_HOME="$RUN_HOME"; CONSOLE_DATA="$DATA_DIR"
-mkdir -p "$DATA_DIR/google" "$DATA_DIR/qa/runs" "$T/srv/arch runs" "$T/home/.config/claude"
+mkdir -p "$DATA_DIR/google" "$DATA_DIR/figma" "$DATA_DIR/qa/runs" "$T/srv/arch runs" "$T/home/.config/claude"
 for f in config.yaml runner.db runner.db-wal secrets.env secrets.vso_korean.env grafana-admin-password \
          config.linker.yaml events.jsonl my.pem assistant.env; do echo x > "$DATA_DIR/$f"; done
 echo token > "$T/home/.config/claude/oauth.env"
@@ -49,6 +49,7 @@ check "the runner's secrets are replaced by empty files" "masked '$DATA_DIR/secr
 check "so are the assistant's tokens (assistant.env)" "masked '$DATA_DIR/assistant.env'"
 check "so is Grafana's admin password and a key file" "masked '$DATA_DIR/grafana-admin-password' && masked '$DATA_DIR/my.pem'"
 check "the Google key's folder is an empty one in memory" "grep -qF 'type: tmpfs, target: \"$DATA_DIR/google\"' <<< \"\$mounts\""
+check "so is the Figma token's folder" "grep -qF 'type: tmpfs, target: \"$DATA_DIR/figma\"' <<< \"\$mounts\""
 check "a link to a file outside is left alone: its target is not there to read" "! grep -qF '$DATA_DIR/bulava.env' <<< \"\$mounts\""
 check "runner.db, config.yaml and the reports stay as they are" \
   "! grep -qE 'data/(runner\\.db|config\\.yaml|events\\.jsonl|qa)' <<< \"\$mounts\""
