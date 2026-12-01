@@ -167,6 +167,82 @@ def test_a_new_mr_stays_new_on_the_ticket_after_a_crash_before_the_comment(w):
     assert f"- {w.gl.mrs[1]['web_url']} (new merge request)" in comment
 
 
+def _ask_on_the_ticket(w: World, text: str) -> None:
+    w.yt.comment("2-1", "j.doe", text)
+    w.tick()
+    later(w)
+
+
+@pytest.mark.parametrize("crash", [False, True])
+def test_a_round_that_swaps_the_only_mr_for_one_in_another_repository_names_both(w, crash):
+    """The round takes acme-platform's changes out (its only MR closes) and makes them in acme-theme instead; also
+    when the runner stops after closing that MR and opening the new one, before the ticket comment."""
+    published(w)
+    [first] = w.gl.mrs
+    _ask_on_the_ticket(w, "Do it in the theme instead of the platform")
+    git(w.repo, "revert", "--no-edit", "HEAD")
+    _change_theme(w)
+    w.settle("ACME-1", "waiting_review")
+    if crash:
+        w.yt.fail_once[("POST", "/api/issues/2-1/comments")] = 503
+        w.tick()
+        assert w.store.task("ACME-1").state == "publishing" and [m.repo for m in w.store.task_mrs("ACME-1")] == \
+            ["acme-theme"]
+        w.restart()
+        w.clock.advance(3600)
+    w.tick()
+    assert len([t for t in w.bot_comments() if "[arceus:mr:" in t]) == 2
+    assert w.store.task("ACME-1").state == "code_review" and first["state"] == "closed" and len(w.gl.mrs) == 2
+    assert w.bot_comments()[-1].startswith(
+        "Arceus made the changes asked for; its own review passed them.\nMerge request:\n"
+        f"- {w.gl.mrs[1]['web_url']} (new merge request)\n\nNo longer part of this task (its changes were taken "
+        f"back out, the MR is closed):\n- {first['web_url']}\n")
+
+
+def test_a_persons_push_is_not_told_as_the_rounds_update(w):
+    """A colleague pushed to acme-platform's MR branch; the round changes only acme-theme. The platform's MR got
+    nothing from the round, so the ticket names only the theme's."""
+    published(w)
+    [first] = w.gl.mrs
+    branch = w.store.task("ACME-1").branch
+    theirs = git(push_by_colleague(w, branch), "rev-parse", "HEAD")
+    _ask_on_the_ticket(w, "The theme needs the new colours too")
+    assert git(w.repo, "rev-parse", "HEAD") == theirs                  # the follow-up caught up with their push
+    _change_theme(w)
+    w.settle("ACME-1", "waiting_review")
+    w.tick()
+    task = w.store.task("ACME-1")
+    assert task.state == "code_review" and w.remote_branch(branch) == theirs and len(w.gl.mrs) == 2
+    assert json.loads(task.mr_urls) == [first["web_url"], w.gl.mrs[1]["web_url"]]
+    comment = w.bot_comments()[-1]
+    assert f"Merge request:\n- {w.gl.mrs[1]['web_url']} (new merge request)\n" in comment
+    assert first["web_url"] not in comment
+
+
+def test_taking_out_a_repository_a_later_round_added_is_told_on_the_ticket(w):
+    """acme-platform first, acme-theme added by the next round, then taken out again by a third: the platform's
+    commits are those of the first round, yet the third round gets a comment of its own."""
+    platform_sha = published(w)
+    _ask_on_the_ticket(w, "The theme needs the new colours too")
+    _change_theme(w)
+    w.settle("ACME-1", "waiting_review")
+    w.tick()
+    theme_mr = w.gl.mrs[1]
+    published_comments = [t for t in w.bot_comments() if "[arceus:mr:" in t]
+    assert len(published_comments) == 2
+    _ask_on_the_ticket(w, "Leave the theme alone after all")
+    git(w.cfg.paths.workspace / "acme-theme", "revert", "--no-edit", "HEAD")
+    w.settle("ACME-1", "waiting_review")
+    w.tick()
+    task = w.store.task("ACME-1")
+    assert task.state == "code_review" and theme_mr["state"] == "closed"
+    assert w.remote_branch(task.branch) == platform_sha
+    new = [t for t in w.bot_comments() if "[arceus:mr:" in t][2:]
+    assert len(new) == 1 and new[0].startswith(
+        "Arceus made the changes asked for; its own review passed them.\n\nNo longer part of this task (its changes "
+        f"were taken back out, the MR is closed):\n- {theme_mr['web_url']}\n")
+
+
 def test_a_late_reply_in_an_old_thread_is_a_new_round(w):
     published(w)
     d = w.gl.note(1, "reviewer", "@acme-agent-bot Rename it")
