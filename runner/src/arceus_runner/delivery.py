@@ -117,10 +117,15 @@ class Delivery(Questions, ResearchRuns, Journal):
         # (issue key, tag event) the tracker would not let be read on its turn (a tag history or comments it
         # refused): passed over until the tracker's next successful poll (retry_unreadable).
         self._unreadable_now: set[tuple[str, str]] = set()
-        # Issue key → the tracker's refusal last said of it (issue_skipped), whichever read met it: the poll, a ticket's
-        # turn or a claimed task's start. The same refusal is said once, until the ticket is taken or let go.
-        self._said_unreadable: dict[str, str] = {}
-        self._poll_refused: set[str] = set()  # issue keys the tracker's last poll could not read: not tried meanwhile
+        # Issue key → (what was refused, the refusal) last said of it (issue_skipped), whichever read met it: the poll,
+        # a ticket's turn or a claimed task's start. The same refusal is said once while it lasts: until that read
+        # succeeds, or the ticket is taken or let go.
+        self._said_unreadable: dict[str, tuple[str, str]] = {}
+        # Issue keys the tracker's polls could not read since the last whole one: not tried until the next one.
+        self._poll_refused: set[str] = set()
+        self._gone: set[str] = set()  # issue keys the tracker answered 404 for: deleted, never asked for again
+        # Claimed tasks set aside (workspace.set_aside) that the last whole poll made due to be read again.
+        self._claims_due: set[str] = set()
         self._engine_seen: dict[str, tuple] = {}  # task id → the engine's state last written as engine_state
         self._action_waits: dict[str, str] = {}  # journal key → why it waits, said once (retry_pending)
         self.published: set[str] = set()  # tasks published since the loop last read their MRs (loop.tick)
@@ -168,11 +173,21 @@ class Delivery(Questions, ResearchRuns, Journal):
 
     def retry_unreadable(self, refused: set[str]) -> None:
         """The tracker answered a whole poll: the tickets it would not let be read are tried again on their turn, and
-        claimed tasks set aside for the same reason again hold the workspace and are read again. `refused`: the
+        claimed tasks set aside for the same reason are read again once the workspace is free. `refused`: the
         tickets this poll itself could not read, which wait for the next one without being asked again now."""
         self._unreadable_now.clear()
-        self.workspace.set_aside.clear()
+        self._claims_due = set(self.workspace.set_aside)
         self._poll_refused = set(refused)
+
+    def refused_by_poll(self, key: str, error: Exception) -> None:
+        """The poll could not read this ticket's tag history: not tried until a poll reads every ticket, even when this
+        one stops part way."""
+        self._poll_refused.add(key)
+        self.say_unreadable(key, "history", "the poll cannot read its tag history", error)
+
+    def gone(self, key: str) -> bool:
+        """The tracker said the ticket is gone: a search that still lists it is not followed up."""
+        return key in self._gone
 
     def start(self, decision: TriggerDecision) -> bool:
         """Take one queued ticket. False if it is not takeable now (and was skipped)."""
@@ -180,17 +195,25 @@ class Delivery(Questions, ResearchRuns, Journal):
         try:
             details = self.tracker.issue(decision.issue_key)
         except NotFound as e:
+            self._gone.add(decision.issue_key)
             return self._not_taken(decision, f"the ticket is gone ({e})")
         except BadRequest as e:
-            return self._not_readable(decision, "the ticket cannot be read", e)
+            return self._not_readable(decision, "issue", "the ticket cannot be read", e)
+        self.readable(decision.issue_key, "issue")
         try:
             tags = self.tracker.tags(details.db_id)
+        except (NotFound, BadRequest) as e:
+            return self._not_readable(decision, "tags", "its tags cannot be read", e)
+        self.readable(decision.issue_key, "tags")
+        try:
             # The decision was made when the tag was seen. Whoever put it on since is who queued the ticket now:
             # someone the tracker cannot name, or someone not on the list, does not inherit an earlier approval.
             now = self.tracker.trigger(Issue(details.db_id, details.key, details.summary, 0, 0)) \
                 if details.state == c.states.queued and c.tags.queue in tags else None
         except (NotFound, BadRequest) as e:
-            return self._not_readable(decision, "its tags or their history cannot be read", e)
+            return self._not_readable(decision, "history", "its tag history cannot be read", e)
+        if now is not None:
+            self.readable(decision.issue_key, "history")
         if details.state != c.states.queued or c.tags.queue not in tags:
             return self._not_taken(decision, f"no longer queued (state {details.state!r}, "
                                              f"tag present: {c.tags.queue in tags})")
@@ -233,7 +256,7 @@ class Delivery(Questions, ResearchRuns, Journal):
             # workspace free for the next one and a reviewed ticket's records as they were.
             ticket = self._ticket(Task(**base), details)
         except (NotFound, BadRequest) as e:
-            return self._not_readable(decision, "its comments or files cannot be read", e)
+            return self._not_readable(decision, "materials", "its comments or files cannot be read", e)
         self._said_unreadable.pop(decision.issue_key, None)
         if taken_over:
             self._take_over_review(known)
@@ -255,19 +278,24 @@ class Delivery(Questions, ResearchRuns, Journal):
         self.events.emit("task_not_taken", task_id=decision.issue_key, reason=reason)
         return False
 
-    def _not_readable(self, decision: TriggerDecision, what: str, error: Exception) -> bool:
+    def _not_readable(self, decision: TriggerDecision, resource: str, what: str, error: Exception) -> bool:
         """The tracker refused part of the ticket on its turn: the next ticket goes now, this one again after the
         tracker's next successful poll."""
         self._unreadable_now.add((decision.issue_key, decision.tag_activity_id))
-        self.say_unreadable(decision.issue_key, what, error)
+        self.say_unreadable(decision.issue_key, resource, what, error)
         return False
 
-    def say_unreadable(self, key: str, what: str, error: Exception) -> None:
-        """`issue_skipped` for a refusal of the tracker, once while the same refusal lasts, from whichever read met it
-        (the loop's poll calls it too)."""
-        if self._said_unreadable.get(key) != str(error):
-            self._said_unreadable[key] = str(error)
+    def say_unreadable(self, key: str, resource: str, what: str, error: Exception) -> None:
+        """`issue_skipped` for a refusal of the tracker to read `resource` of the ticket (issue, tags, history,
+        materials), once while the same refusal lasts, from whichever read met it."""
+        if self._said_unreadable.get(key, ("", ""))[1] != str(error):
+            self._said_unreadable[key] = (resource, str(error))
             self.events.emit("issue_skipped", task_id=key, reason=f"{what} ({error})")
+
+    def readable(self, key: str, resource: str) -> None:
+        """The tracker gave `resource` of the ticket: a refusal of it said before is over, and one again is news."""
+        if self._said_unreadable.get(key, ("", ""))[0] == resource:
+            del self._said_unreadable[key]
 
     def _ticket(self, task: Task, details: IssueDetails) -> tuple[str, list[materials.Material], list[str], list[str]]:
         """What the ticket asks as it is now, read whole for the screen: the text, the files fetched, everyone who
@@ -543,8 +571,10 @@ class Delivery(Questions, ResearchRuns, Journal):
             if show is None:  # crashed between taking it and the dispatch, or released by a security reviewer
                 # Another task, a code review or a background run works in the shared workspace: it waits. Other
                 # claimed tasks do not count here, or two of them would wait for each other.
-                if task.task_id in self.workspace.set_aside or \
-                        self.workspace.taken(task, states=("dispatched", "publishing")):
+                # Set aside, it holds nothing until a whole poll made it due and the task working meanwhile let go.
+                if task.task_id in self.workspace.set_aside and task.task_id not in self._claims_due:
+                    return
+                if self.workspace.taken(task, states=("dispatched", "publishing")):
                     return
                 try:
                     details = self.tracker.issue(task.task_id)
@@ -554,8 +584,12 @@ class Delivery(Questions, ResearchRuns, Journal):
                     # what it did so far and lets the next ticket have the workspace until the tracker's next
                     # successful poll, then it is read whole again.
                     self.workspace.set_aside.add(task.task_id)
-                    self.say_unreadable(task.task_id, "the ticket of a claimed task cannot be read whole", e)
+                    self._claims_due.discard(task.task_id)
+                    self.say_unreadable(task.task_id, "materials", "the ticket of a claimed task cannot be read whole",
+                                        e)
                     return
+                self.workspace.set_aside.discard(task.task_id)
+                self._claims_due.discard(task.task_id)
                 self._said_unreadable.pop(task.task_id, None)
                 self._take(task, self.workspace.group(), details, ticket)
                 return

@@ -255,6 +255,55 @@ def test_a_refusal_met_on_its_turn_and_then_by_the_poll_is_said_once(w):
     assert claimed(w) == ["ACME-1"]
 
 
+def test_two_refusals_with_a_read_between_are_said_twice_and_one_that_lasts_once(w):
+    take(w)                                             # ACME-1 holds the workspace: only the polls read ACME-2
+    queue(w, 2, 100, "Critical")
+    history = "/api/issues/2-2/activitiesPage"
+    w.yt.fail[history] = 400
+    w.tick()
+    w.tick()                                            # the same refusal, lasting
+    assert len(skips(w, "ACME-2")) == 1
+    del w.yt.fail[history]
+    w.tick()                                            # read: that refusal is over
+    w.yt.fail[history] = 400
+    w.tick()                                            # refused again: news
+    assert len(skips(w, "ACME-2")) == 2
+    assert claimed(w) == ["ACME-1"]
+
+
+def test_a_deleted_ticket_a_stale_search_still_lists_is_not_read_again(w):
+    take(w)
+    queue(w, 2, 100, "Critical")
+    w.tick()
+    w.yt.fail["/api/issues/ACME-2"] = 404               # deleted; the search still lists it
+    stops(w, "ACME-1")
+    assert len([e for e in w.events_named("task_not_taken") if e["task_id"] == "ACME-2"]) == 1
+    asked = reads_of(w, "/api/issues/ACME-2"), reads_of(w, "/api/issues/2-2/activitiesPage")
+    for _ in range(3):
+        w.tick()
+    assert (reads_of(w, "/api/issues/ACME-2"), reads_of(w, "/api/issues/2-2/activitiesPage")) == asked
+    assert skips(w, "ACME-2") == []
+
+
+def test_a_refusal_met_by_a_poll_that_then_fails_waits_for_a_whole_poll(w):
+    take(w)
+    queue(w, 2, 100, "Critical")
+    queue(w, 3, 200, "Minor")
+    w.tick()
+    w.yt.fail["/api/issues/2-2/activitiesPage"] = 400  # ACME-2 refused, then the poll stops at ACME-3
+    w.yt.fail["/api/issues/2-3/activitiesPage"] = 503
+    stops(w, "ACME-1")
+    del w.yt.fail["/api/issues/2-3/activitiesPage"]
+    del w.yt.fail["/api/issues/2-2/activitiesPage"]
+    asked = reads_of(w, "/api/issues/2-2/activitiesPage")
+    for _ in range(3):                                  # the pause ends, no poll yet
+        w.runner.next_due["tracker"] = w.clock() + 10 ** 6
+        w.tick()
+    assert reads_of(w, "/api/issues/2-2/activitiesPage") == asked
+    assert "ACME-2" not in claimed(w)
+    assert len(skips(w, "ACME-2")) == 1
+
+
 def test_a_ticket_whose_tags_are_refused_on_its_turn_is_taken_once_the_tracker_answers_again(w):
     take(w)
     queue(w, 2, 100, "Critical")
@@ -332,6 +381,30 @@ def test_a_claimed_task_whose_ticket_cannot_be_read_whole_lets_the_next_ticket_h
     assert w.store.task("ACME-2").state == "dispatched"
     assert screened_whole(w, "ACME-2")
     assert [x for x in seen if x[1] == "ACME-2"] == [("screen", "ACME-2"), ("dispatch", "ACME-2")]
+
+
+def test_the_ticket_working_meanwhile_keeps_the_workspace_after_the_next_poll(w):
+    with_materials(w, w.yt.add_issue(2, ("q2", "j.doe", "+agent")))
+    w.yt.fail["/api/issues/2-2/comments"] = 404
+    w.store.create_task(task_id="ACME-2", issue_db_id="2-2", summary="Issue 2", tag_author="j.doe",
+                        base_branch="main", question_id=None, question_at_ms=None, reason=None, mr_urls="[]",
+                        attempt_started=None, kind="code", state="claimed", repo="",
+                        repo_path=str(w.cfg.paths.workspace), branch="agent/ACME-2-issue-2", extra_repos="[]")
+    queue(w, 3, 200, "Minor")
+    w.tick()
+    assert claimed(w) == ["ACME-3"]
+    w.runner.cleanup = Cleanup()
+    del w.yt.fail["/api/issues/2-2/comments"]           # readable again while ACME-3 works
+    for _ in range(3):
+        w.tick()                                        # whole polls: ACME-2 is due, but waits
+    assert w.store.task("ACME-2").state == "claimed"
+    assert w.runner.cleanup.told[-1].holder.task_id == "ACME-3"
+    acme3 = w.store.task("ACME-3")
+    assert w.runner.delivery.workspace.taken(acme3) is None   # its own resume does not wait for ACME-2
+    stops(w, "ACME-3")
+    w.tick()
+    assert w.store.task("ACME-2").state == "dispatched"
+    assert screened_whole(w, "ACME-2")
 
 
 def test_a_reviewed_ticket_whose_comments_are_refused_keeps_its_review_records(w):

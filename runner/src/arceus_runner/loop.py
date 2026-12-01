@@ -252,15 +252,19 @@ class Runner:
             return  # the queue's order stays as the last successful read left it
         refused: set[str] = set()
         for issue in issues:
+            if self.delivery and self.delivery.gone(issue.key):
+                continue  # the tracker said it is gone: a search that still lists it is not followed up
             try:
                 self._observe_issue(issue)
                 self._unobservable.pop(issue.key, None)
+                if self.delivery:
+                    self.delivery.readable(issue.key, "history")
             except (NotFound, BadRequest) as e:
                 # One broken or deleted issue is skipped; the rest are still processed. Said once while it lasts:
-                # with delivery, once with what its turn met too.
+                # with delivery, once with what its turn met too, and not tried until a poll reads every ticket.
                 refused.add(issue.key)
                 if self.delivery:
-                    self.delivery.say_unreadable(issue.key, "the poll cannot read it", e)
+                    self.delivery.refused_by_poll(issue.key, e)
                 elif self._unobservable.get(issue.key) != str(e):
                     self._unobservable[issue.key] = str(e)
                     self.events.emit("issue_skipped", task_id=issue.key, reason=str(e))
