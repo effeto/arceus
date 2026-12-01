@@ -32,6 +32,9 @@ class FakeYouTrack:
         self.prefix = ""  # the installation's path, as YouTrack puts it into an attachment's url ("/youtrack")
         self.reactions: dict[str, list[dict]] = {}  # comment id -> reactions as YouTrack lists them
         self.state_rules: dict[str, dict] = {}  # state -> the 400 body a workflow rule answers a move into it with
+        self.bundles: dict[str, list[str]] = {}  # enum fields of the project besides State: name -> values in order
+        self.archived: set[str] = set()  # values of `bundles` archived in the field's settings
+        self.plain_fields: list[str] = []  # fields with no list of values (a text, a number)
 
     def attach(self, db_id: str, author: str, name: str, data: bytes, comment_id: str | None = None, *,
                mime: str = "", size: int | None = None, **extra) -> str:
@@ -137,6 +140,20 @@ class FakeYouTrack:
         ]
         return db_id
 
+    def set_field(self, db_id: str, name: str, *values: str) -> None:
+        """An enum field of the issue (one of `bundles`): no values is empty, several is a field of several values."""
+        found = [{"name": v} for v in values]
+        fields = self.issue_fields.setdefault(db_id, {"State": {"name": "To Do"}})  # as GET of the issue starts it
+        fields[name] = found if len(found) > 1 else (found[0] if found else None)
+
+    def _with_ordinal(self, name: str, value: object) -> object:
+        """A value as /api/issues gives it with value(name,ordinal): its place in the field's list."""
+        if isinstance(value, list):
+            return [self._with_ordinal(name, v) for v in value]
+        if isinstance(value, dict) and name in self.bundles and value.get("name") in self.bundles[name]:
+            return {**value, "ordinal": self.bundles[name].index(value["name"])}
+        return value
+
     @staticmethod
     def _page(items: list, request: httpx.Request) -> list:
         top = int(request.url.params.get("$top", 42))
@@ -157,7 +174,13 @@ class FakeYouTrack:
             return json_response(self._page([{"id": "0-1", "shortName": "ACME", "name": "Acme"}], request))
         if path == "/api/admin/projects/0-1/customFields":
             fields = [
-                {"field": {"name": "State"}, "bundle": {"values": [{"name": s} for s in self.states]}},
+                {"field": {"name": "State"}, "$type": "StateProjectCustomField",
+                 "bundle": {"values": [{"name": s, "ordinal": n} for n, s in enumerate(self.states)]}},
+                *({"field": {"name": name}, "$type": "EnumProjectCustomField",
+                   "bundle": {"values": [{"name": v, "ordinal": n, "archived": v in self.archived}
+                                         for n, v in enumerate(values)]}}
+                  for name, values in self.bundles.items()),
+                *({"field": {"name": name}, "$type": "SimpleProjectCustomField"} for name in self.plain_fields),
             ]
             return json_response(self._page(fields, request))
         if path == "/api/tags":
@@ -174,6 +197,10 @@ class FakeYouTrack:
             want = state.group(1) if state else "To Do"
             found = [i for i in self.issues if ("tag:" not in q or "agent" in self.issue_tags.get(i["id"], set()))
                      and (self.issue_fields.get(i["id"], {}).get("State") or {"name": "To Do"})["name"] == want]
+            if "customFields" in request.url.params.get("fields", ""):
+                found = [{**i, "customFields": [{"name": k, "value": self._with_ordinal(k, v)}
+                                                for k, v in self.issue_fields.get(i["id"], {}).items()]}
+                         for i in found]
             return json_response(self._page(found, request))
         if path.startswith("/api/files/"):
             fid = path.removeprefix("/api/files/")

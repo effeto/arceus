@@ -10,7 +10,7 @@ without $top); the activity stream is paged with its cursor.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from urllib.parse import quote, urlsplit
 
@@ -55,6 +55,33 @@ def query_value(v: str) -> str:
     return "{" + v + "}"
 
 
+def _ordinal(value: object) -> int | None:
+    o = value.get("ordinal") if isinstance(value, dict) else None
+    return o if isinstance(o, int) and not isinstance(o, bool) else None
+
+
+def field_order(custom_fields: list[dict], names: Sequence[str]) -> tuple[tuple[int | None, str], ...]:
+    """An issue's values of the fields `names`, in that order, for Issue.order: each the value's place in the field's
+    list (its `ordinal`, 0 first) and its name; (None, "") for a field that is empty or missing. A field of several
+    values counts by the most urgent of them. A value with no place in a list (a field of text or numbers, which
+    check_youtrack refuses) keeps its name and counts as empty."""
+    by_name = {f.get("name"): f.get("value") for f in custom_fields if isinstance(f, dict)}
+    out: list[tuple[int | None, str]] = []
+    for name in names:
+        value = by_name.get(name)
+        values = [v for v in (value if isinstance(value, list) else [value]) if v is not None]
+        placed = [v for v in values if _ordinal(v) is not None]
+        if placed:
+            top = min(placed, key=_ordinal)
+            out.append((_ordinal(top), str(top.get("name") or "")))
+        elif values:
+            v = values[0]
+            out.append((None, str(v.get("name") or "") if isinstance(v, dict) else str(v)))
+        else:
+            out.append((None, ""))
+    return tuple(out)
+
+
 class YouTrack:
     def __init__(self, client: ServiceClient):
         self.c = client
@@ -80,7 +107,7 @@ class YouTrack:
         return None
 
     def project_fields(self, project_id: str) -> list[dict]:
-        fields = "id,$type,field(name),bundle(values(name,archived))"
+        fields = "id,$type,field(name),bundle(values(name,ordinal,archived))"
         return list(self.paged(f"/api/admin/projects/{quote(project_id)}/customFields", {"fields": fields}))
 
     def tag_names(self) -> set[str]:
@@ -90,23 +117,28 @@ class YouTrack:
         params = {"fields": "login,banned", "query": login}
         return any(u.get("login") == login and not u.get("banned") for u in self.paged("/api/users", params))
 
-    def search(self, query: str) -> Iterator[Issue]:
-        params = {"fields": "id,idReadable,summary,created,updated", "query": query}
-        for i in self.paged("/api/issues", params):
+    def search(self, query: str, order: Sequence[str] = ()) -> Iterator[Issue]:
+        """`order`: fields whose values each issue comes with (Issue.order), read in the same request."""
+        fields = "id,idReadable,summary,created,updated"
+        if order:
+            fields += ",customFields(name,value(name,ordinal))"
+        for i in self.paged("/api/issues", {"fields": fields, "query": query}):
             yield Issue(
                 db_id=i["id"],
                 key=i["idReadable"],
                 summary=i.get("summary") or "",
                 created=int(i.get("created") or 0),
                 updated=int(i.get("updated") or 0),
+                order=field_order(i.get("customFields") or [], order) if order else (),
             )
 
-    def queued_issues(self, project: str, tag: str, state_field: str, state: str) -> list[Issue]:
+    def queued_issues(self, project: str, tag: str, state_field: str, state: str,
+                      order: Sequence[str] = ()) -> list[Issue]:
         q = (
             f"project: {query_value(project)} tag: {query_value(tag)} "
             f"{state_field}: {query_value(state)} sort by: created asc"
         )
-        return list(self.search(q))
+        return list(self.search(q, order))
 
     def issues_in_state(self, project: str, state_field: str, state: str) -> list[Issue]:
         q = f"project: {query_value(project)} {state_field}: {query_value(state)} sort by: updated desc"
@@ -285,7 +317,7 @@ class YouTrackTracker:
 
     def queued(self) -> list[Issue]:
         c = self.cfg
-        return self.api.queued_issues(c.project, c.tags.queue, c.state_field, c.states.queued)
+        return self.api.queued_issues(c.project, c.tags.queue, c.state_field, c.states.queued, c.queue_order)
 
     def in_state(self, state: str) -> list[Issue]:
         return self.api.issues_in_state(self.cfg.project, self.cfg.state_field, state)
@@ -437,6 +469,9 @@ def check_youtrack(c: YouTrackConfig, yt: YouTrack) -> list[Check]:
                 out.append(Check(f"youtrack.states.{key}", "fail",
                                  f"{want!r} is not a {c.state_field} value; available: {', '.join(values)}"))
 
+    for name in c.queue_order:
+        out.append(_queue_order_check(name, fields.get(name), sorted(fields)))
+
     tags = yt.tag_names()
     for key in ("queue", "needs_input", "failed", "research"):
         want = getattr(c.tags, key)
@@ -463,6 +498,19 @@ def check_youtrack(c: YouTrackConfig, yt: YouTrack) -> list[Check]:
         else:
             out.append(Check(f"youtrack.tags_on.{step}", "ok", ", ".join(names)))
     return out
+
+
+def _queue_order_check(name: str, field: dict | None, known: list[str]) -> Check:
+    """A field of tracker.queue_order: in the project, with a list of values, and the order the queue takes from it."""
+    check = f"youtrack.queue_order.{name}"
+    if field is None:
+        return Check(check, "fail", f"field {name!r} not in project; fields: {', '.join(known)}")
+    values = [v for v in ((field.get("bundle") or {}).get("values") or []) if _ordinal(v) is not None]
+    if not values:
+        return Check(check, "fail", f"field {name!r} has no list of values to order the queue by "
+                                    f"({field.get('$type') or 'unknown type'}); name an enum or state field")
+    names = [f"{v.get('name')}{' (archived)' if v.get('archived') else ''}" for v in sorted(values, key=_ordinal)]
+    return Check(check, "ok", f"first {' > '.join(names)}, then tickets with no {name}")
 
 
 def _build(cfg: YouTrackConfig, token: str, http: HttpConfig, transport=None) -> YouTrackTracker:

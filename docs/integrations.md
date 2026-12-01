@@ -56,6 +56,7 @@ Some capabilities are optional. Without them the flow keeps working, with less:
 | Uploads to the code host (`supports_uploads`) | screenshots go to the ticket only |
 | Attachments on the tracker (`supports_attachments`) | screenshots go to the merge requests only |
 | Assignee (`assign_to_bot`) | nothing is assigned |
+| The queue's fields (`Issue.order` from `queued()`, for `tracker.queue_order`) | every field counts as empty: the queue goes by when tickets were tagged |
 | Approval (`supports_approval`, `approve`, `revoke`; `code_host.approver`) | the review agent says what it found in a note and approves nothing |
 | Links to a file at a commit (`file_url`) | a test run's report names the suspected file and commit without a link |
 

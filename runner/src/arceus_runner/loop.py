@@ -173,6 +173,10 @@ class Runner:
         self.next_due: dict[str, float] = {"local": 0.0, "tracker": 0.0, "code_host": 0.0, "doctor": 0.0,
                                            "token": 0.0, "progress": 0.0}
         self._unknown_trigger: set[str] = set()
+        # The queue's order read under another tracker.queue_order (or with it off) says nothing now: dropped before
+        # the first pass, so a failed first read of the tracker cannot leave the queue in an order nobody asked for.
+        if store.forget_queue_order(cfg.tracker.queue_order):
+            events.emit("queue_order_reset", fields=cfg.tracker.queue_order)
 
     # -- health -------------------------------------------------------------
 
@@ -244,7 +248,10 @@ class Runner:
             issues = self.tracker.queued()
         except ServiceError as e:
             self._service_failed(self.tracker.client, e)
-            return
+            return  # the queue's order stays as the last successful read left it
+        if self.cfg.tracker.queue_order:
+            # The queue as this read gives it replaces the last one, before any ticket of it can be taken.
+            self.store.set_queue_order(self.cfg.tracker.queue_order, {i.key: i.order for i in issues})
         for issue in issues:
             try:
                 self._observe_issue(issue)
