@@ -36,10 +36,10 @@ def running(w: World) -> Path:
     return instance
 
 
-def step(instance, stage: str, state: str, ms: int, note: str = "") -> None:
+def step(instance, stage: str, state: str, ms: int, note: str = "", **extra) -> None:
     with (instance / "run-events.jsonl").open("a") as f:
         f.write(json.dumps({"v": 1, "ms": ms, "dispatch_id": DID, "stage": stage, "state": state,
-                            **({"note": note} if note else {})}, ensure_ascii=False) + "\n")
+                            **({"note": note} if note else {}), **extra}, ensure_ascii=False) + "\n")
 
 
 def tool(w: World, instance, description: str, at: str = "2026-10-20T07:01:00Z") -> None:
@@ -716,3 +716,21 @@ def test_actions_read_in_time_order_on_the_ticket_and_the_console_alike(w):
     assert actions == section(text, title)
     assert [a.split(" ", 2)[2] for a in actions] == ["`Read the router`", "`Run the tests`", "`Edit the form`"]
     assert actions[0].split(" ")[1] < actions[-1].split(" ")[1]
+
+
+def test_a_verify_step_says_how_long_its_checks_took(w):
+    """The engine's gate.verify step carries the round's time, the passes it reused and its longest check; an older
+    engine's step carries none of it and reads as before."""
+    take(w)
+    watch(w)
+    instance = running(w)
+    t = int(w.now.timestamp() * 1000)
+    step(instance, "gate.verify", "failed", t, "Збірка або перевірки не пройшли",
+         duration_ms=1_860_000, reused=2, longest={"criterion": "web: e2e against the stack", "duration_ms": 840_000})
+    step(instance, "gate.verify", "done", t + 1000, "Збірка й перевірки пройшли")
+    later(w, 6)
+    steps = section(claim(w)["text"], "**Steps:**")
+    assert any(s.endswith("build or checks failed; the agent fixes them "
+                          "(31 min; 2 reused; longest check 14 min)") for s in steps)
+    assert "web: e2e" not in claim(w)["text"] and "web: e2e" not in w.cfg.paths.events.read_text()  # names stay here
+    assert any(s.endswith("build and checks passed") for s in steps)

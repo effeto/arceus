@@ -211,6 +211,25 @@ def _attempt(h: dict, attempt: int, at: float) -> None:
     h["attempt_at"] = at
 
 
+def _took(ms) -> str:
+    s = int(ms) // 1000
+    return f"{s} s" if s < 60 else f"{(s + 30) // 60} min"
+
+
+def verify_timing(t: dict) -> str:
+    """How long a round's checks took, from the engine's gate.verify step: " (31 min; 2 reused; longest check 14 min)".
+    No check's name: those stay on the server. Empty when the step says nothing usable (an engine before 1.20.11)."""
+    try:
+        parts = [_took(t["duration_ms"])] if t.get("duration_ms") else []
+        if int(t.get("reused") or 0):
+            parts.append(f"{int(t['reused'])} reused")
+        if t.get("longest_ms"):
+            parts.append(f"longest check {_took(t['longest_ms'])}")
+    except (TypeError, ValueError):
+        return ""
+    return f" ({'; '.join(parts)})" if parts else ""
+
+
 def add_step(h: dict, when: float, words: str, attempt: int = 0, started: float = 0.0) -> None:
     """A step of the story, in the engine's attempt `attempt` (started at `started`) when it names one."""
     steps = h.setdefault("steps", [])
@@ -299,7 +318,7 @@ class TaskHistory:
     # -- what the progress watcher tells ------------------------------------------------------------
 
     def step(self, task_id: str, attempt: int, stage: str, state: str, ms: int, note: str, dispatch_id: str = "",
-             started: float = 0.0) -> None:
+             started: float = 0.0, timing: dict | None = None) -> None:
         """A new engine step (progress.ProgressWatcher.on_step). Never raises: it is called inside the watcher's look."""
         try:
             task = self._task(task_id)
@@ -317,6 +336,8 @@ class TaskHistory:
             if words and stage == "gate.review" and state == "retrying":
                 n = note.rsplit(" ", 1)[-1] if note else ""
                 words += f" ({n} remarks)" if n.isdigit() else ""
+            if words and stage == "gate.verify" and timing:
+                words += verify_timing(timing)
             if words:
                 add_step(h, when, words, attempt, started)
             self._save(task_id)

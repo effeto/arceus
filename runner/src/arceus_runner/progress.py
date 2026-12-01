@@ -321,15 +321,23 @@ class ProgressWatcher:
             # minutes): it moves the attempt's newest line (last_ms, its sign of life) and says nothing new, so it is
             # not written out again.
             return
-        extra = {k: x.get(k) for k in ("node", "reason", "ms_taken", "resume_at", "result", "disposition", "exit")
+        extra = {k: x.get(k) for k in ("node", "reason", "ms_taken", "resume_at", "result", "disposition", "exit",
+                                       "duration_ms", "reused")
                  if x.get(k) not in (None, "")}
+        # The longest check's time only: a check's name stays on the server (not in the stream to Loki, not on the ticket).
+        longest = x.get("longest") if isinstance(x.get("longest"), dict) else {}
+        if longest.get("duration_ms"):
+            extra["longest_ms"] = longest["duration_ms"]
         self.events.emit("engine_step", task_id=p.task_id, attempt=p.attempt, stage=str(x.get("stage") or "?"),
                          state=str(x.get("state") or "?"), note=_clip(str(x.get("note") or "")) or None,
                          at=x.get("at"), **extra)
         self._set_step(p, x)
         if self.on_step:
+            # How long a round's checks took (gate.verify: duration_ms, reused, longest), for the story's step line.
+            timing = {k: extra[k] for k in ("duration_ms", "reused", "longest_ms") if k in extra}
             self.on_step(p.task_id, p.attempt, str(x.get("stage") or "?"), str(x.get("state") or "?"),
-                         int(x.get("ms") or 0), _clip(str(x.get("note") or "")), p.dispatch_id, p.started)
+                         int(x.get("ms") or 0), _clip(str(x.get("note") or "")), p.dispatch_id, p.started,
+                         timing=timing or None)
 
     def _set_step(self, p: TaskProgress, x: dict) -> None:
         stage, state = str(x.get("stage") or "?"), str(x.get("state") or "?")
