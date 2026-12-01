@@ -100,7 +100,10 @@ def test_the_fix_is_published_to_the_same_mr_and_the_thread_is_answered(w):
                if n["author"]["username"] == w.gl.username]
     assert len(replies) == 1 and sha[:12] in replies[0]["body"]
     assert "add fix.txt" in w.gl.mrs[0]["description"] and "Renamed as asked" in w.gl.mrs[0]["description"]
-    assert any("Arceus addressed the review comments" in t for t in w.bot_comments())
+    mr_url = w.gl.mrs[0]["web_url"]
+    assert w.bot_comments()[-1].startswith("Arceus made the changes asked for; its own review passed them.\n"
+                                           f"Merge request:\n- {mr_url} (updated)\n")
+    assert not [t for t in w.bot_comments() if "Same MR" in t]
     # What the runner posts speaks as Arceus: no model or engine names, no round counters.
     public = [*w.bot_comments(), w.gl.mrs[0]["description"], *(n["body"] for x in w.gl.discussions[1]
                                                                for n in x["notes"] if n["author"]["username"] == w.gl.username)]
@@ -108,6 +111,60 @@ def test_the_fix_is_published_to_the_same_mr_and_the_thread_is_answered(w):
     later(w)
     later(w)
     assert len(sends(w)) == 1                                 # the bot's own reply is not a new review
+
+
+def _change_theme(w: World) -> str:
+    theme = w.cfg.paths.workspace / "acme-theme"
+    (theme / "theme.css").write_text("body {}\n")
+    git(theme, "add", "theme.css")
+    git(theme, "commit", "-q", "-m", "theme")
+    return git(theme, "rev-parse", "HEAD")
+
+
+def test_a_later_round_in_another_repository_opens_a_new_mr_next_to_the_first(w):
+    """The first round published only acme-platform; asked on the ticket for more, the agent changes only
+    acme-theme. The theme gets its own MR, the platform's MR and branch stay as they were, and the ticket names
+    the theme's MR as new, not as the same one."""
+    platform_sha = published(w)
+    [first] = w.gl.mrs
+    w.yt.comment("2-1", "j.doe", "The theme needs the new colours too")
+    w.tick()
+    later(w)
+    assert len(sends(w)) == 1
+    theme_sha = _change_theme(w)
+    w.settle("ACME-1", "waiting_review", outcome={"summary": "Themed"})
+    w.tick()
+    task = w.store.task("ACME-1")
+    assert task.state == "code_review"
+    assert len(w.gl.mrs) == 2 and w.gl.mrs[0] is first and first["iid"] == 1 and first["state"] == "opened"
+    second = w.gl.mrs[1]
+    assert second["source_branch"] == task.branch and second["project_id"] != first["project_id"]
+    assert w.remote_branch(task.branch) == platform_sha                  # nothing new pushed to the platform
+    assert w.remote_branch(task.branch, "acme-theme") == theme_sha
+    assert json.loads(task.mr_urls) == [first["web_url"], second["web_url"]]
+    comment = w.bot_comments()[-1]
+    assert comment.startswith("Arceus made the changes asked for; its own review passed them.\n"
+                              f"Merge request:\n- {second['web_url']} (new merge request)\n")
+    assert first["web_url"] not in comment                              # the round did not touch the platform
+    assert "Same MR" not in comment and "review comments" not in comment
+
+
+def test_a_new_mr_stays_new_on_the_ticket_after_a_crash_before_the_comment(w):
+    published(w)
+    w.yt.comment("2-1", "j.doe", "The theme needs the new colours too")
+    w.tick()
+    later(w)
+    _change_theme(w)
+    w.settle("ACME-1", "waiting_review", outcome={"summary": "Themed"})
+    w.yt.fail_once[("POST", "/api/issues/2-1/comments")] = 503  # the push and the MR are done, the comment is not
+    w.tick()
+    assert w.store.task("ACME-1").state == "publishing" and len(w.gl.mrs) == 2
+    w.restart()
+    w.clock.advance(3600)
+    w.tick()
+    assert w.store.task("ACME-1").state == "code_review" and len(w.gl.mrs) == 2
+    [comment] = [t for t in w.bot_comments() if "[arceus:mr:" in t][1:]
+    assert f"- {w.gl.mrs[1]['web_url']} (new merge request)" in comment
 
 
 def test_a_late_reply_in_an_old_thread_is_a_new_round(w):
@@ -167,6 +224,23 @@ def test_the_current_failed_pipeline_is_repaired_with_its_logs(w):
     assert w.store.task("ACME-1").ci_attempts == 1
     later(w)
     assert len(sends(w)) == 1                                 # the same pipeline is not repaired twice
+
+
+def test_a_pipeline_fix_is_told_as_one_not_as_answered_review(w):
+    sha = published(w)
+    mr = w.gl.mrs[0]
+    mr["head_pipeline"] = {"id": 77, "status": "failed", "sha": sha, "web_url": "https://gl/p/77"}
+    w.gl.jobs[77] = [{"id": 501, "name": "unit-tests", "stage": "test", "web_url": "https://gl/j/501"}]
+    w.gl.traces[501] = "FAILED tests/test_login.py::test_redirect"
+    w.tick()
+    later(w)
+    assert len(sends(w)) == 1
+    fix_and_settle(w, outcome="Fixed the redirect test")
+    assert w.store.task("ACME-1").state == "code_review" and len(w.gl.mrs) == 1
+    comment = w.bot_comments()[-1]
+    assert comment.startswith("Arceus pushed a fix for the failed pipeline; its own review passed it.\n"
+                              f"Merge request:\n- {mr['web_url']} (updated)\n")
+    assert "review comments" not in comment and "passed\n" not in comment and "Same MR" not in comment
 
 
 def test_ci_repairs_stop_at_the_limit_with_one_escalation(w):
@@ -1467,6 +1541,20 @@ def test_an_mr_a_person_closes_goes_to_the_agent_and_the_rest_goes_on(w):
     w.gl.mrs[1]["state"] = "merged"
     later(w)
     assert w.store.task("ACME-1").state == "done"
+
+
+def test_a_round_that_only_takes_a_repository_out_lists_just_the_closed_mr(w):
+    platform_sha, branch = two_mrs(w)
+    w.gl.note(1, "reviewer", "@acme-agent-bot The platform part is not needed, drop it")
+    w.tick()
+    later(w)
+    git(w.repo, "revert", "--no-edit", "HEAD")   # nothing new in acme-theme
+    w.settle("ACME-1", "waiting_review")
+    w.tick()
+    assert w.store.task("ACME-1").state == "code_review" and w.gl.mrs[0]["state"] == "closed"
+    last = w.bot_comments()[-1]
+    assert last.startswith("Arceus made the changes asked for; its own review passed them.\n\nNo longer part")
+    assert w.gl.mrs[0]["web_url"] in last and w.gl.mrs[1]["web_url"] not in last
 
 
 def test_the_agent_taking_a_repository_out_closes_its_mr_itself(w):

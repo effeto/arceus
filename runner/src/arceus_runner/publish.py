@@ -106,8 +106,10 @@ class Publisher:
         visuals, skipped = media.load(media.media_dir(workspace, task.task_id))
         for line in skipped:
             self.events.emit("media_skipped", task_id=task.task_id, detail=line)
-        urls: list[str] = []
+        urls: list[tuple[str, str]] = []  # (url, reviewed sha)
         published: list[tuple[Repo, MergeRequest, str]] = []
+        shas = "-".join(r["reviewed_sha"][:10] for _, r in plan)
+        before = self._mrs_before(task, shas)
         for path, r in plan:
             repo = group[path]
             sha, branch = r["reviewed_sha"], r["branch"]
@@ -124,17 +126,14 @@ class Publisher:
                 # about the work, so the MR keeps its description rather than losing "What was done".
                 self.host.set_description(repo.id, mr.iid, description)
             self.store.upsert_mr(task.task_id, repo.relative_path, repo.id, mr.iid, mr.url, sha)
-            urls.append(mr.url)
+            urls.append((mr.url, sha))
             published.append((repo, mr, sha))
             self.events.emit("mr_ready", task_id=task.task_id, repo=repo.relative_path, mr_iid=mr.iid, url=mr.url)
 
         task = self.review.count_round(task)  # a review round counts once it ends in published code
         follow_up = task.review_rounds or task.ci_attempts
         self.store.update_task(task.task_id, mr_urls=self._mr_urls(task))
-        shas = "-".join(r["reviewed_sha"][:10] for _, r in plan)
-        head = ("Arceus addressed the review comments; its own review passed the updated changes. Same MR, updated "
-                "branch:" if follow_up else "Arceus finished the work; its own review passed the changes. Merge request:")
-        body = head + "\n" + "\n".join(f"- {u}" for u in urls)
+        body = self._published_text(task, urls, before, follow_up)
         if dropped:
             body += "\n\nNo longer part of this task (its changes were taken back out, the MR is closed):\n" + \
                 "\n".join(f"- {mr.url}" for _, mr, _ in dropped)
@@ -144,10 +143,46 @@ class Publisher:
         self.tracker.set_state(task.issue_db_id, self.cfg.tracker.states.code_review)
         self.store.update_task(task.task_id, state="code_review", reason=None,
                                published_at_ms=task.published_at_ms or (posted[1] if posted else None))
-        self.events.emit("task_published", task_id=task.task_id, mrs=urls, round=follow_up)
+        self.events.emit("task_published", task_id=task.task_id, mrs=[u for u, _ in urls], round=follow_up)
         if merges and self.arm_merges:
             self.arm_merges(task, merges)
         return True
+
+    def _mrs_before(self, task: Task, shas: str) -> dict[str, str | None]:
+        """The task's MRs (url: the commit last published there) before this round published anything, kept in the
+        journal under the round's commits: a retry after a crash still tells an MR this round opened from one it
+        updated, and from one whose repository this round did not change."""
+        key = f"{task.task_id}:mrs_before:{shas}"
+        act = self.store.action(key)
+        if act and act[0] == "done":
+            return json.loads(act[1] or "{}")
+        mrs = {m.url: m.published_sha for m in self.store.task_mrs(task.task_id)}
+        with self.store.transaction():
+            self.store.action_intent(key, task.task_id, "mrs_before")
+            self.store.action_done(key, json.dumps(mrs))
+        return mrs
+
+    def _published_text(self, task: Task, urls: list[tuple[str, str]], before: dict[str, str | None],
+                        follow_up: int) -> str:
+        """The ticket comment's words for a publication: what the round was about, and the MRs it put new commits
+        in. Once the task has MRs from earlier rounds each is marked new (a later round may open one in another
+        repository, or next to one a person closed) or updated; an MR whose repository the round left as it was is
+        not listed (the task's `mr_urls` still holds it)."""
+        if not follow_up:
+            head = "Arceus finished the work; its own review passed the changes."
+        else:
+            batch = self.store.last_sent_batch(task.task_id)
+            head = ("Arceus pushed a fix for the failed pipeline; its own review passed it."
+                    if batch is not None and batch.ci_only else
+                    "Arceus made the changes asked for; its own review passed them.")
+        if not before:
+            return head + ("\nMerge request:" if len(urls) == 1 else "\nMerge requests:") + "\n" + \
+                "\n".join(f"- {u}" for u, _ in urls)
+        changed = [(u, "updated" if u in before else "new merge request") for u, sha in urls if before.get(u) != sha]
+        if not changed:  # the round only took a repository's changes back out: the comment lists that MR below
+            return head
+        return head + ("\nMerge request:" if len(changed) == 1 else "\nMerge requests:") + "\n" + \
+            "\n".join(f"- {u} ({mark})" for u, mark in changed)
 
     def _why_rejected(self, path: Path, branch: str, sha: str, remote: str | None, err: GitError) -> tuple[str, str]:
         """The branch on the code host is not the reviewed commit and is not one the runner may replace."""
