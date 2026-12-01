@@ -330,14 +330,18 @@ class TaskStore(Store):
         The decisions and the queue's order come from one statement, so a reader in another process (the console)
         never pairs a queue with an order written after it."""
         rows = self.conn.execute(
-            "SELECT d.*, (SELECT value FROM runner_state WHERE key = ?) AS queue_order"
+            # The saved order comes with the first row only: it is one value however long the queue is.
+            "SELECT d.*, CASE WHEN row_number() OVER (ORDER BY d.tagged_at_ms) = 1"
+            " THEN (SELECT value FROM runner_state WHERE key = ?) END AS queue_order"
             " FROM trigger_decisions d LEFT JOIN tasks t ON t.task_id = d.issue_key"
             " WHERE d.accepted = 1 AND (t.task_id IS NULL OR t.kind = 'review')"
             " AND NOT EXISTS (SELECT 1 FROM trigger_decisions n"
             " WHERE n.issue_key = d.issue_key AND n.tagged_at_ms > d.tagged_at_ms) ORDER BY d.tagged_at_ms",
             (QUEUE_ORDER,),
         ).fetchall()
-        fields, issues = _queue_snapshot(rows[0]["queue_order"] if rows else None)
+        # On one row, not always the first when two tags share a time: the window and the ORDER BY may break the tie
+        # apart.
+        fields, issues = _queue_snapshot(next((r["queue_order"] for r in rows if r["queue_order"] is not None), None))
         empty: list[tuple[int | None, str]] = [(None, "")] * len(fields)
 
         def order(key: str) -> list[tuple[int | None, str]]:

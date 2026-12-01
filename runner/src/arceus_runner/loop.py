@@ -173,6 +173,7 @@ class Runner:
         self.next_due: dict[str, float] = {"local": 0.0, "tracker": 0.0, "code_host": 0.0, "doctor": 0.0,
                                            "token": 0.0, "progress": 0.0}
         self._unknown_trigger: set[str] = set()
+        self._unobservable: dict[str, str] = {}  # issue key → why the tracker would not let the poll read it (said)
         # The queue's order read under another tracker.queue_order (or with it off) says nothing now: dropped before
         # the first pass, so a failed first read of the tracker cannot leave the queue in an order nobody asked for.
         if store.forget_queue_order(cfg.tracker.queue_order):
@@ -249,20 +250,30 @@ class Runner:
         except ServiceError as e:
             self._service_failed(self.tracker.client, e)
             return  # the queue's order stays as the last successful read left it
-        if self.cfg.tracker.queue_order:
-            # The queue as this read gives it replaces the last one, before any ticket of it can be taken.
-            self.store.set_queue_order(self.cfg.tracker.queue_order, {i.key: i.order for i in issues})
+        refused: set[str] = set()
         for issue in issues:
             try:
                 self._observe_issue(issue)
+                self._unobservable.pop(issue.key, None)
             except (NotFound, BadRequest) as e:
-                # One broken or deleted issue is skipped; the rest are still processed.
-                self.events.emit("issue_skipped", task_id=issue.key, reason=str(e))
+                # One broken or deleted issue is skipped; the rest are still processed. Said once while it lasts:
+                # with delivery, once with what its turn met too.
+                refused.add(issue.key)
+                if self.delivery:
+                    self.delivery.say_unreadable(issue.key, "the poll cannot read it", e)
+                elif self._unobservable.get(issue.key) != str(e):
+                    self._unobservable[issue.key] = str(e)
+                    self.events.emit("issue_skipped", task_id=issue.key, reason=str(e))
             except ServiceError as e:
                 self._service_failed(self.tracker.client, e)
                 return
+        if self.cfg.tracker.queue_order:
+            # The queue as this whole poll gave it replaces the last one, before any ticket of it can be taken; a
+            # poll that fails part way keeps the last one.
+            self.store.set_queue_order(self.cfg.tracker.queue_order, {i.key: i.order for i in issues})
         self._record_health([Check(f"service.{self.tracker.client.name}", "ok", f"{len(issues)} queued")])
         if self.delivery:
+            self.delivery.retry_unreadable(refused)  # the tracker answered: a ticket it refused is tried again
             self.delivery.check_answers()
             self.delivery.check_continue()
             self.reviewer.check_requests()

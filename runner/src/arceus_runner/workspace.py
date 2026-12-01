@@ -51,6 +51,9 @@ class Workspace:
         self._waiting: dict[str, tuple] = {}  # task id → why its follow-up waits, as last written as followup_waits
         # Code reviews and background runs, in the order they are asked who holds the workspace (loop.Runner).
         self.holders: list[Holder] = []
+        # Claimed tasks with no session whose ticket the tracker would not let be read whole (Delivery): they hold
+        # nothing until the tracker's next successful poll, so the next ticket may have the workspace.
+        self.set_aside: set[str] = set()
 
     def others_waiting(self) -> bool:
         """A code review or a background run is queued for the workspace: those go before new tickets."""
@@ -170,7 +173,8 @@ class Workspace:
             held = holder.holding()
             if held is not None:
                 return held
-        return next((t for t in self.store.tasks(*states) if task is None or t.task_id != task.task_id), None)
+        return next((t for t in self.store.tasks(*states) if (task is None or t.task_id != task.task_id)
+                     and not (t.state == "claimed" and t.task_id in self.set_aside)), None)
 
     def waits(self, task: Task) -> bool:
         """True (and noted once) while another task holds the workspace: `task`'s follow-up keeps for a later tick."""

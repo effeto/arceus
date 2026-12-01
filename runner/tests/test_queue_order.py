@@ -142,18 +142,230 @@ def test_the_order_holds_exactly_the_tickets_queued_now(w):
     assert "no longer queued" in refused["reason"]
 
 
-def test_a_ticket_that_cannot_be_read_on_its_turn_does_not_hold_up_the_rest(w):
+def skips(w: World, key: str) -> list[dict]:
+    return [e for e in w.events_named("issue_skipped") if e["task_id"] == key]
+
+
+def reads_of(w: World, path: str) -> int:
+    return sum(1 for r in w.yt.requests if r.url.path == path)
+
+
+class Cleanup:
+    """Stands in for the cleanup: keeps the Situation each pass was told of."""
+
+    def __init__(self):
+        self.told: list = []
+
+    def maybe_run(self, situation) -> None:
+        self.told.append(situation)
+
+    def note_holder(self, *args, **kwargs) -> None:
+        pass
+
+    def now(self):
+        return None
+
+
+def waits(w: World) -> bool:
+    """What the cleanup's last pass was told: whether work waits for the workspace."""
+    return w.runner.cleanup.told[-1].work_waiting
+
+
+def journal(w: World) -> list[tuple[str, str]]:
+    """Every security screen and every dispatch to the engine, in the order they happened."""
+    seen: list[tuple[str, str]] = []
+    gate, engine = w.runner.delivery.gate, w.runner.delivery.engine
+    classify, dispatch = gate.classify, engine.dispatch
+
+    def screened(message):
+        seen.append(("screen", message["payload"].split(":", 1)[0]))
+        return classify(message)
+
+    def dispatched(**kw):
+        seen.append(("dispatch", kw["task_id"]))
+        return dispatch(**kw)
+
+    gate.classify, engine.dispatch = screened, dispatched
+    return seen
+
+
+def done(w: World, task_id: str) -> None:
+    """The task's ticket asked a question, and a person closed it: nothing of it waits any more."""
+    stops(w, task_id)
+    w.store.update_task(task_id, state="cancelled")
+
+
+def test_a_deleted_ticket_on_its_turn_lets_the_next_start_in_the_same_pass_and_is_not_asked_for_again(w):
     take(w)
     queue(w, 2, 100, "Critical")
     queue(w, 3, 200, "Minor")
     w.tick()
-    w.yt.fail["/api/issues/2-2/activitiesPage"] = 400  # ACME-2's history is refused from now on
+    w.yt.fail["/api/issues/ACME-2"] = 404               # deleted while ACME-1 works; the search still lists it
+    stops(w, "ACME-1")                                  # one pass: ACME-2 first by priority, refused, ACME-3 taken
+    assert claimed(w) == ["ACME-1", "ACME-3"]
+    [gone] = [e for e in w.events_named("task_not_taken") if e["task_id"] == "ACME-2"]
+    assert "gone" in gone["reason"]
+    done(w, "ACME-3")
+    w.store.update_task("ACME-1", state="cancelled")
+    w.runner.cleanup = Cleanup()
+    asked = reads_of(w, "/api/issues/ACME-2")
+    for _ in range(4):
+        w.tick()
+    assert reads_of(w, "/api/issues/ACME-2") == asked   # not asked for again
+    assert len([e for e in w.events_named("task_not_taken") if e["task_id"] == "ACME-2"]) == 1
+    assert skips(w, "ACME-2") == []
+    assert not waits(w) and w.runner.situation() == "idle"
+
+
+def test_a_ticket_alone_in_the_queue_whose_history_is_refused_is_read_once_a_poll_said_once_and_idle(w):
+    queue(w, 2, 100, "Critical")
+    w.tick()                                            # taken: the workspace is ACME-2's
+    queue(w, 3, 200)
+    w.tick()
+    w.yt.fail["/api/issues/2-3/activitiesPage"] = 400  # ACME-3's history is refused from now on
+    done(w, "ACME-2")
+    w.runner.cleanup = Cleanup()
+    polls = sum(1 for r in w.yt.requests if r.url.path == "/api/issues")
+    asked = reads_of(w, "/api/issues/2-3/activitiesPage")
+    for _ in range(4):
+        w.tick()
+    polls = sum(1 for r in w.yt.requests if r.url.path == "/api/issues") - polls
+    assert polls >= 4
+    assert reads_of(w, "/api/issues/2-3/activitiesPage") - asked == polls   # once a poll, not again on its turn
+    assert claimed(w) == ["ACME-2"]
+    assert len(skips(w, "ACME-3")) == 1                 # the same reason is said once
+    assert not waits(w) and w.runner.situation() == "idle"
+    del w.yt.fail["/api/issues/2-3/activitiesPage"]
+    w.tick()                                            # the next poll reads it: taken
+    assert claimed(w) == ["ACME-2", "ACME-3"]
+
+
+def test_a_refusal_met_on_its_turn_and_then_by_the_poll_is_said_once(w):
+    take(w)
+    queue(w, 2, 100, "Critical")
+    w.tick()
+    w.yt.fail["/api/issues/2-2/activitiesPage"] = 400
+    w.runner.next_due["tracker"] = w.clock() + 10 ** 6  # no poll in this pass: its turn meets the refusal first
+    stops(w, "ACME-1")
+    assert len(skips(w, "ACME-2")) == 1
+    w.runner.next_due["tracker"] = 0.0
+    w.tick()                                            # the poll meets the same refusal
+    w.tick()
+    assert len(skips(w, "ACME-2")) == 1
+    assert claimed(w) == ["ACME-1"]
+
+
+def test_a_ticket_whose_tags_are_refused_on_its_turn_is_taken_once_the_tracker_answers_again(w):
+    take(w)
+    queue(w, 2, 100, "Critical")
+    queue(w, 3, 200, "Minor")
+    w.tick()
+    w.yt.fail["/api/issues/2-2/tags"] = 400
     stops(w, "ACME-1")
     assert claimed(w) == ["ACME-1", "ACME-3"]
-    assert [e["task_id"] for e in w.events_named("issue_skipped")].count("ACME-2") >= 1
-    del w.yt.fail["/api/issues/2-2/activitiesPage"]
-    stops(w, "ACME-3")                                  # readable again: tried on the next pass, and taken
+    del w.yt.fail["/api/issues/2-2/tags"]
+    w.yt.fail["/api/issues"] = 500                      # the queue's search fails: nothing is tried again yet
+    stops(w, "ACME-3")
+    assert claimed(w) == ["ACME-1", "ACME-3"]
+    del w.yt.fail["/api/issues"]
+    w.tick()
     assert claimed(w) == ["ACME-1", "ACME-3", "ACME-2"]
+    assert len(skips(w, "ACME-2")) == 1
+
+
+def with_materials(w: World, db_id: str) -> None:
+    w.yt.comment(db_id, "a.smith", "Also support dark mode.")
+    w.yt.attach(db_id, "j.doe", "spec.txt", b"the spec of the dark mode")
+
+
+def screened_whole(w: World, key: str) -> bool:
+    """The screen read the ticket's comment and file before it was started."""
+    for message in w.screen.calls:
+        if message["payload"].startswith(f"{key}:"):
+            return "Also support dark mode." in message["payload"] and \
+                [f.data for f in message.get("files", [])] == [b"the spec of the dark mode"]
+    return False
+
+
+@pytest.mark.parametrize("refused", ["comments", "attachments"])
+def test_a_ticket_whose_comments_or_files_are_refused_does_not_hold_the_workspace(w, refused):
+    take(w)
+    with_materials(w, queue(w, 2, 100, "Critical"))
+    queue(w, 3, 200, "Minor")
+    w.tick()
+    w.yt.fail[f"/api/issues/2-2/{refused}"] = 404       # the top ticket's comments, or its files, cannot be read
+    stops(w, "ACME-1")
+    assert claimed(w) == ["ACME-1", "ACME-3"]           # the next one has the workspace, in the same pass
+    assert w.store.task("ACME-2") is None               # not claimed: nothing of it is held
+    [said] = skips(w, "ACME-2")
+    assert "comments or files" in said["reason"]
+    assert not screened_whole(w, "ACME-2")
+    del w.yt.fail[f"/api/issues/2-2/{refused}"]
+    seen = journal(w)
+    stops(w, "ACME-3")                                  # readable again: read whole, screened, taken
+    assert claimed(w) == ["ACME-1", "ACME-3", "ACME-2"]
+    assert w.store.task("ACME-2").state == "dispatched"
+    assert screened_whole(w, "ACME-2")
+    assert [x for x in seen if x[1] == "ACME-2"] == [("screen", "ACME-2"), ("dispatch", "ACME-2")]
+
+
+@pytest.mark.parametrize("refused", ["comments", "attachments"])
+def test_a_claimed_task_whose_ticket_cannot_be_read_whole_lets_the_next_ticket_have_the_workspace(w, refused):
+    with_materials(w, w.yt.add_issue(2, ("q2", "j.doe", "+agent")))
+    w.yt.fail[f"/api/issues/2-2/{refused}"] = 404
+    # Claimed before a restart (or released by a security reviewer), with no session in the engine.
+    w.store.create_task(task_id="ACME-2", issue_db_id="2-2", summary="Issue 2", tag_author="j.doe",
+                        base_branch="main", question_id=None, question_at_ms=None, reason=None, mr_urls="[]",
+                        attempt_started=None, kind="code", state="claimed", repo="",
+                        repo_path=str(w.cfg.paths.workspace), branch="agent/ACME-2-issue-2", extra_repos="[]")
+    queue(w, 3, 200, "Minor")
+    w.tick()
+    assert claimed(w) == ["ACME-3"]                     # the next ticket has the workspace
+    assert w.store.task("ACME-2").state == "claimed"    # kept as it was
+    assert len(skips(w, "ACME-2")) == 1
+    w.tick()
+    assert len(skips(w, "ACME-2")) == 1                 # said once while the reason stays
+    del w.yt.fail[f"/api/issues/2-2/{refused}"]
+    seen = journal(w)
+    stops(w, "ACME-3")                                  # the workspace is free and the ticket readable again
+    w.tick()                                            # the next poll: read whole, screened, started
+    assert w.store.task("ACME-2").state == "dispatched"
+    assert screened_whole(w, "ACME-2")
+    assert [x for x in seen if x[1] == "ACME-2"] == [("screen", "ACME-2"), ("dispatch", "ACME-2")]
+
+
+def test_a_reviewed_ticket_whose_comments_are_refused_keeps_its_review_records(w):
+    with_materials(w, w.yt.add_issue(2, ("q2", "j.doe", "+agent")))
+    w.store.create_task(task_id="ACME-2", issue_db_id="2-2", summary="Issue 2", tag_author="", base_branch="main",
+                        question_id=None, question_at_ms=None, reason=None, mr_urls="[]", attempt_started=None,
+                        kind="review", state="published", repo="", repo_path="", branch="", extra_repos="[]")
+    w.store.upsert_mr("ACME-2", "app", 7, 3, "https://gitlab.example.com/acme/app/-/merge_requests/3", "abc")
+    w.yt.fail["/api/issues/2-2/comments"] = 404
+    w.tick()
+    assert w.store.task("ACME-2").kind == "review"      # nothing of it was taken over
+    assert w.store.task_mrs("ACME-2")
+    assert w.events_named("review_ticket_taken_over") == []
+    del w.yt.fail["/api/issues/2-2/comments"]
+    w.tick()
+    assert w.store.task("ACME-2").kind == "code" and w.store.task("ACME-2").state == "dispatched"
+    assert len(w.events_named("review_ticket_taken_over")) == 1
+
+
+def test_a_poll_that_fails_after_the_search_keeps_the_order_of_the_last_whole_one(w):
+    take(w)
+    queue(w, 2, 100, "Minor")
+    queue(w, 3, 200, "Major")
+    w.tick()
+    before = w.store.state(QUEUE_ORDER)[0]
+    w.yt.set_field("2-2", "Priority", "Show-stopper")   # raised, but the poll that reads it fails part way
+    w.yt.fail["/api/issues/2-3/activitiesPage"] = 503
+    w.tick()
+    assert w.store.state(QUEUE_ORDER)[0] == before
+    assert [d.issue_key for d in w.store.accepted_untaken()] == ["ACME-3", "ACME-2"]
+    del w.yt.fail["/api/issues/2-3/activitiesPage"]
+    w.runner.next_due["tracker"] = 0.0
+    w.tick()
+    assert [d.issue_key for d in w.store.accepted_untaken()] == ["ACME-2", "ACME-3"]
 
 
 def test_a_restart_under_other_fields_drops_the_order_read_before(w):
@@ -192,6 +404,22 @@ def test_an_unreadable_order_leaves_the_queue_by_tag(tmp_path):
     store.set_queue_order(["Priority"], {"ACME-2": ((1, "Critical"),), "ACME-1": ((3, "Normal"),)})
     assert [(d.issue_key, d.order) for d in store.accepted_untaken()] == \
         [("ACME-2", (("Priority", "Critical"),)), ("ACME-1", (("Priority", "Normal"),))]
+    store.close()
+
+
+def test_the_saved_order_is_read_once_however_long_the_queue_and_with_tags_of_the_same_time(tmp_path):
+    store = ReviewStore(tmp_path / "runner.db")
+    for n in range(1, 41):
+        store.record_trigger(f"ACME-{n}", f"a{n}", "j.doe", True, 100)    # all tagged at once
+    store.set_queue_order(["Priority"], {"ACME-40": ((0, "Show-stopper"),)})
+    sql = []
+    store.conn.set_trace_callback(sql.append)
+    queue = store.accepted_untaken()
+    store.conn.set_trace_callback(None)
+    assert queue[0].issue_key == "ACME-40" and len(queue) == 40
+    assert len(sql) == 1                                                   # one statement: no order written between
+    rows = store.conn.execute(sql[0]).fetchall()                           # as run, with its values bound
+    assert sum(r["queue_order"] is not None for r in rows) == 1           # the JSON comes with one row only
     store.close()
 
 
