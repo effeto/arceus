@@ -74,7 +74,7 @@ def cmd_check(args) -> int:
     checks.append(project_notes_check(cfg))
     checks += secops.check(cfg)
     if not args.offline:
-        checks += run_online_checks(cfg, secrets, register=True)
+        checks += run_online_checks(cfg, secrets, optional=True)
     return EXIT_OK if _print_checks(checks, args.json) else EXIT_CHECK_FAILED
 
 

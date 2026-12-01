@@ -2,14 +2,23 @@
 
 For every task in Code Review the runner reads each of its MRs on the code host (integrations.CodeHost):
 
-- review notes by people that mention the bot (`@<bot_user>`, as the host writes a mention), in every discussion, so a
-  late reply in an old thread is seen too; notes that do not address the bot are people talking to
-  each other and wake nothing;
+- review notes by people, in every discussion, so a late reply in an old thread is seen too. A note that mentions
+  the bot (`@<bot_user>`, as the host writes a mention) is a request to it. A note without the mention is people
+  talking to each other and wakes nothing, unless the relevance classifier is on (relevance.py): then a note
+  written after the MR was published and the classifier switched on, in a thread still open, is read by it once
+  and goes to the agent as a mention does, unless the classifier is sure it is not for the agent. Such a note is
+  recorded, so it is not asked about again; one the classifier gave no answer on is read as with it off, and asked
+  about again on a later poll;
 - the newest CI run: a failure of the commit the runner published is a CI signal, with the
   failed jobs and the end of their logs; a run still going, cancelled or for an older
   commit is not;
 - a conflict that the host has confirmed (MRStatus.conflict is True; still being worked out is not);
-- comments on the ticket by people on the allowlist;
+- comments on the ticket by people on the allowlist. With the relevance classifier off, each one goes to the
+  agent. With it on, one written after the MRs were published and the classifier switched on is read by it once,
+  and one it is sure is not for the agent is recorded and wakes nothing; one that mentions the tracker's bot, or
+  has only files, which the classifier cannot read, goes without asking it. A comment taken with the classifier
+  on gets the bot's 👀, so a person sees what was taken and what was not; one the classifier gave no answer on
+  goes as with it off, without the reaction;
 - the MR's state: all merged ends the task, one closed without merge stops it.
 
 Each signal is stored once (SQLite), so a repeated poll or a restart sends nothing twice. When
@@ -38,6 +47,7 @@ from arceus_runner.engine import EngineError
 from arceus_runner.gitops import GitError
 from arceus_runner.http import BadRequest, NotFound, ServiceError
 from arceus_runner.integrations import CodeHost, Comment, MRStatus, Note, key_part
+from arceus_runner.relevance import FOR, NOT, UNADDRESSED, Item, Message, ticket_item
 from arceus_runner.screening import is_decision
 from arceus_runner.times import parse_time
 
@@ -97,12 +107,26 @@ def _note_signal(mr, note_id) -> str:
     return f"note-{key_part(mr.project_id)}-{key_part(note_id)}"
 
 
+def ticket_signal(comment_id) -> str:
+    """A ticket comment's signal: one key for the comment in a round, as an answer and as the classifier's record."""
+    return f"yt-{comment_id}"
+
+
 def _pipeline_signal(mr, ci_id) -> str:
     return f"pipeline-{key_part(mr.project_id)}-{key_part(ci_id)}"
 
 
 def _conflict_signal(mr, sha: str) -> str:
     return f"conflict-{key_part(mr.project_id)}-{key_part(sha)}"
+
+
+def _written_since(task: Task, n: Note, since: datetime) -> bool:
+    """Written after both the task's MRs were published and `since`. A note without a time it can be read by is not."""
+    try:
+        written = parse_time(n.created_at)
+    except ValueError:
+        return False
+    return written > max(datetime.fromtimestamp((task.published_at_ms or 0) / 1000, UTC), since)
 
 
 def _thread_labels(signals: list[Signal]) -> dict[tuple[str, str], str]:
@@ -240,20 +264,25 @@ class ReviewLoop:
         return True
 
     def _notes(self, task: Task, mr, now: str) -> None:
-        bot = self.cfg.code_host.bot_user
+        """The requests to the agent among the MR's notes: one that mentions the bot, and one the relevance
+        classifier takes for the agent's (_for_agent). Each is a signal once, with the bot's 👀 on it."""
         reviewer = self.d.reviewer
-        for n in self.host.notes(mr.project_id, mr.iid, mr.url):
-            if n.system or n.author == bot or not self.host.mentions_bot(n.body):
-                continue  # only a note that mentions the bot is a request to it
-            if n.author == getattr(self.host, "approver", "") and "<!-- arceus:" in n.body:
+        notes = self.host.notes(mr.project_id, mr.iid, mr.url)
+        for n in notes:
+            if n.system or n.author == self.cfg.code_host.bot_user:
+                continue  # the host's own notes and the bot's are never a request
+            if self._approvers(n):
                 continue  # the code review's own note, signed by the approver; the person behind it may still ask
             if reviewer and reviewer.is_mr_command(n.body):
                 continue  # the code review command: started from the ticket, and never a change request
-            where = f" ({n.path}:{n.line})" if n.path else ""
-            text = f"{n.author} in {mr.repo}{where}: {n.body.strip()}\n{n.url}"
+            if not self.host.mentions_bot(n.body) and not self._for_agent(task, mr, n, notes, now):
+                continue  # people talking to each other
+            sig_id, text = _note_signal(mr, n.id), self._note_text(mr, n)
             with self.store.transaction():  # the request and its reaction are recorded together or not at all
-                if not self.store.add_signal(_note_signal(mr, n.id), task.task_id, "review", n.author, text, now,
-                                             repo=mr.repo, discussion_id=n.discussion_id):
+                # A note the classifier was sure is not for the agent, edited since to mention the bot, is one now.
+                if not self.store.add_signal(sig_id, task.task_id, "review", n.author, text, now,
+                                             repo=mr.repo, discussion_id=n.discussion_id) \
+                        and not self.store.reopen_signal(sig_id, UNADDRESSED, text, now):
                     continue
                 react = self.d.mr_taken(task, mr, n.id)
             self.events.emit("review_signal", task_id=task.task_id, kind="review", author=n.author,
@@ -263,6 +292,44 @@ class ReviewLoop:
                     self.d.react_mr(task.task_id, *react)
                 except ServiceError as e:
                     self.events.emit("notify_pending", task_id=task.task_id, action=react[0], reason=str(e))
+
+    def _approvers(self, n: Note) -> bool:
+        """The code review's own note, signed by the approver rather than by the bot."""
+        return n.author == getattr(self.host, "approver", "") and "<!-- arceus:" in n.body
+
+    @staticmethod
+    def _note_text(mr, n: Note) -> str:
+        where = f" ({n.path}:{n.line})" if n.path else ""
+        return f"{n.author} in {mr.repo}{where}: {n.body.strip()}\n{n.url}"
+
+    def _for_agent(self, task: Task, mr, n: Note, notes: list[Note], now: str) -> bool:
+        """A note without the bot's mention, as the relevance classifier reads it: for the agent unless the classifier
+        is sure it is not. Asked about once, and only when it was written after the MR was published and the
+        classifier switched on, in a thread still open: switching it on wakes nothing on old discussion. A sure "not
+        for it" is recorded, marked UNADDRESSED, so it is never asked about again and never goes in a round. With the
+        classifier off or without an answer from it, the note is left as before it, and asked about on a later poll."""
+        addressing = self.d.addressing
+        if not addressing.asks():
+            return False
+        thread = [x for x in notes if x.discussion_id == n.discussion_id and not x.system]
+        if not _written_since(task, n, addressing.since) or all(x.resolved for x in thread):
+            return False
+        sig_id = _note_signal(mr, n.id)
+        if self.store.signal(sig_id):
+            return False  # decided on an earlier poll
+        return addressing.read(self._item(task, mr, n, thread), {"repo": mr.repo, "url": n.url}, sig_id, "review",
+                               self._note_text(mr, n), now, repo=mr.repo, discussion_id=n.discussion_id) == FOR
+
+    def _item(self, task: Task, mr, n: Note, thread: list[Note]) -> Item:
+        """The note for the classifier, with the notes of its thread before it, the runner's own marked."""
+        bot = self.cfg.code_host.bot_user
+        before = thread[:next(i for i, x in enumerate(thread) if x.id == n.id)]
+        earlier = tuple(Message(x.author, _OUR_MARKER.sub("", x.body).strip(),
+                                own=x.author == bot or self._approvers(x)) for x in before)
+        on = n if n.path else thread[0]  # a reply in a thread on the diff is on the line its first note is
+        return Item("mr_note", task.task_id, task.summary, n.author, n.body.strip(), earlier=earlier,
+                    agent_said=next((m.text for m in reversed(earlier) if m.own), ""),
+                    where=f"{mr.repo} {on.path}:{on.line}" if on.path else "")
 
     def _pipeline(self, task: Task, mr, st: MRStatus, now: str) -> None:
         if st.ci_sha != mr.published_sha or st.ci_id is None:
@@ -370,23 +437,68 @@ class ReviewLoop:
         return "main"
 
     def _ticket_comments(self, task: Task, now: str) -> None:
+        """The requests to the agent among the ticket's comments by people on the allowlist since the MRs were
+        published: each a signal once. With the relevance classifier on (_ticket_for_agent), one it is sure is not
+        for the agent is recorded instead, and one that goes gets the bot's 👀, journaled with the signal. With it
+        off every comment goes, and none gets a reaction: taking each, the runner would say nothing by it."""
         c = self.cfg.tracker
         since = task.published_at_ms or 0
         reviewer = self.d.reviewer
-        comments = [x for x in self.d.tracker.comments(task.issue_db_id)
+        everything = self.d.tracker.comments(task.issue_db_id)
+        comments = [x for x in everything
                     if x.created > since and x.author != c.bot_user and x.author in c.allowed_users]
         # A comment with a file and no text (a screenshot) asks something too: its files go with the round.
         with_files = self.d.commented_files(task) if any(not x.text.strip() for x in comments) else set()
+        reacted = False
         for x in comments:
             if x.text.strip() or str(x.id) in with_files:
                 if reviewer and reviewer.claims(task.task_id, x):
                     continue  # a request to the reviewer (code_review.py), not to the agent that wrote the code
                 if is_decision(x.text):
                     continue  # a security reviewer's decision on a held text: the runner's, not a review comment
-                said = x.text.strip() or "(no text, only the files listed below)"
-                if self.store.add_signal(f"yt-{x.id}", task.task_id, "ticket", x.author,
-                                         f"{x.author} on the ticket: {said}", now):
-                    self.events.emit("review_signal", task_id=task.task_id, kind="ticket", author=x.author)
+                mention = self.d.addressing.mentions_tracker_bot(x.text)
+                eyes = self._ticket_for_agent(task, x, everything, mention, now)
+                if eyes is None:
+                    continue  # people talking to each other
+                sig_id, text = ticket_signal(x.id), self._comment_text(x)
+                with self.store.transaction():  # the request and its reaction are recorded together or not at all
+                    # A comment the classifier was sure is not for the agent, edited since to mention the bot, is one.
+                    if not self.store.add_signal(sig_id, task.task_id, "ticket", x.author, text, now) \
+                            and not (mention and self.store.reopen_signal(sig_id, UNADDRESSED, text, now)):
+                        continue
+                    if eyes:
+                        self.d.taken(task, x.id)
+                self.events.emit("review_signal", task_id=task.task_id, kind="ticket", author=x.author)
+                reacted = reacted or eyes
+        if reacted:
+            self.d.retry_pending()  # the 👀 now, while the round still waits for quiet, or on a later tick
+
+    @staticmethod
+    def _comment_text(x: Comment) -> str:
+        said = x.text.strip() or "(no text, only the files listed below)"
+        return f"{x.author} on the ticket: {said}"
+
+    def _ticket_for_agent(self, task: Task, x: Comment, comments: list[Comment], mention: bool,
+                          now: str) -> bool | None:
+        """A person's comment on the ticket, as the relevance classifier reads it: None when the classifier is sure
+        it is not for the agent, else whether it goes with the bot's 👀. With the classifier off it goes without the
+        reaction, as it always did. With it on it goes with the reaction when it mentions the bot or has only files
+        (neither is asked about), and when the classifier does not say it is not for the agent. A sure "not for it"
+        is recorded, marked UNADDRESSED, so it is never asked about again and never goes in a round. A comment is
+        asked about once, and only when written after the classifier was switched on; one written before, or one the
+        classifier gave no answer on (it is not asked again in this tick then), goes as with it off."""
+        addressing = self.d.addressing
+        if not addressing.on():
+            return False
+        if mention or not x.text.strip():
+            return True
+        sig_id = ticket_signal(x.id)
+        if not addressing.asks() or self.store.signal(sig_id) or x.created <= addressing.since_ms:
+            return False
+        said = addressing.read(ticket_item("ticket_comment", task, x, comments, self.cfg.tracker.bot_user),
+                               {"url": self.d.tracker.issue_url(task.task_id), "comment": x.id}, sig_id, "ticket",
+                               self._comment_text(x), now)
+        return None if said == NOT else said == FOR
 
     def _ticket_moved_on(self, task: Task) -> bool:
         """Someone moved the ticket past Code Review by hand: the automated review stops there."""
@@ -590,7 +702,9 @@ class ReviewLoop:
 
     def open_threads(self, task: Task, skip: set[tuple[str, str]] = frozenset()) -> tuple[str, list[str]]:
         """The threads people left open on the task's MRs that are not addressed to the agent, as a section of a
-        follow-up, and whose words are in it.
+        follow-up, and whose words are in it. A thread is addressed to the agent when a note in it mentions the bot
+        or went to the agent on the relevance classifier's word: the agent has it, or has it coming, already. One
+        the classifier was sure is not for the agent is not addressed to it, and comes along here.
 
         They wake nothing on their own: people talk to each other there. But a comment on the ticket that sends the
         agent to them ("discussions have been added to the MR") can only be followed when they come along,
@@ -602,7 +716,7 @@ class ReviewLoop:
         about; an MR the host no longer has is left out.
         """
         bot = self.cfg.code_host.bot_user
-        approver = getattr(self.host, "approver", "")
+        taken = {s.id for s in self.store.signals_of_kind(task.task_id, "review") if s.batch_id != UNADDRESSED}
         blocks: list[tuple[str, list[Note]]] = []
         urls = []
         for mr in self.store.task_mrs(task.task_id):
@@ -620,9 +734,10 @@ class ReviewLoop:
             for did, thread in threads.items():
                 if (mr.repo, did) in skip or all(n.resolved for n in thread):
                     continue
-                if any(n.author != bot and self.host.mentions_bot(n.body) for n in thread):
+                if any(n.author != bot and (self.host.mentions_bot(n.body) or _note_signal(mr, n.id) in taken)
+                       for n in thread):
                     continue
-                if any(n.author != bot and not (n.author == approver and "<!-- arceus:" in n.body) for n in thread):
+                if any(n.author != bot and not self._approvers(n) for n in thread):
                     blocks.append((mr.repo, thread))
         if not blocks:
             return "", []

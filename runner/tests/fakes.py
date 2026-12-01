@@ -259,11 +259,11 @@ class FakeGitLab:
         return next(m for m in self.mrs if m["iid"] == iid)
 
     def note(self, iid: int, author: str, body: str, discussion: str | None = None, path=None, line=None,
-             system: bool = False, commit: str | None = None) -> str:
+             system: bool = False, commit: str | None = None, created_at: str = "2026-10-20T07:00:00Z") -> str:
         """A note on MR iid, in a new discussion or as a reply in an existing one."""
         self._note += 1
         n = {"id": self._note, "body": body, "system": system, "author": {"username": author},
-             "created_at": "2026-10-20T07:00:00Z",
+             "created_at": created_at,
              "position": {"new_path": path, "new_line": line, "head_sha": commit} if path else None}
         threads = self.discussions.setdefault(iid, [])
         if discussion:
@@ -446,3 +446,74 @@ class FakeScreen:
 
     def payloads(self) -> list[str]:
         return [m["payload"] for m in self.calls]
+
+
+class FakeRelevance:
+    """The relevance classifier: `probability` for every item, unless a rule matches its text. Records every item
+    it read. By default 0.5, which the default thresholds read as not sure: the comment goes to the agent."""
+
+    def __init__(self, probability: float = 0.5, model: str = ""):
+        self.probability = probability
+        self.model = model  # the model it says answered; empty: it names none, as a provider may not
+        self.calls: list = []
+        # (substring of the item's own text, the answer: a probability, anything else as a malformed answer, or an
+        # exception to raise)
+        self.rules: list[tuple[str, object]] = []
+
+    def __call__(self, item):
+        from arceus_runner.relevance import Answer
+        self.calls.append(item)
+        for needle, outcome in self.rules:
+            if needle in item.text:
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return Answer(outcome, self.model)
+        return Answer(self.probability, self.model)
+
+    def texts(self) -> list[str]:
+        return [i.text for i in self.calls]
+
+
+class FakeJev:
+    """TypeSafe's Jev API as the runner calls it. POST /v1/systemone answers each question with `probability` as
+    `model` (the exact version, as the real one names it); GET /v1/models lists `aliases`. A key other than `key` is
+    refused with 401. `fail`: a path answered with a status, or an exception raised for it; a 422 echoes the request
+    back in `input`, as the real API does. `raw`: the bytes /v1/systemone answers with instead."""
+
+    def __init__(self, key: str = "ts-test-key-0001", probability: object = 0.5, model: str = "jev-1.14.0"):
+        self.key = key
+        self.probability = probability
+        self.model = model
+        self.aliases = ["jev-latest", "jev-preview"]
+        self.fail: dict[str, int | Exception] = {}
+        self.raw: bytes | None = None
+        self.requests: list[httpx.Request] = []
+
+    def asked(self) -> list[dict]:
+        """The bodies of the classification requests, oldest first."""
+        return [json.loads(r.content) for r in self.requests if r.url.path == "/v1/systemone"]
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        path = request.url.path
+        failure = self.fail.get(path)
+        if isinstance(failure, Exception):
+            raise failure
+        if request.headers.get("authorization") != f"Bearer {self.key}":
+            return json_response({"detail": "Invalid API key"}, 401)
+        if failure == 422:
+            body = json.loads(request.content)
+            return json_response({"detail": [{"loc": ["body", "state"], "msg": "Input should be valid",
+                                              "type": "value_error", "input": body, "ctx": {}}]}, 422)
+        if failure:
+            return json_response({"detail": "error"}, failure)
+        if path == "/v1/models" and request.method == "GET":
+            return json_response({"models": [{"name": n, "description": "", "release_date": "2026-10-14"}
+                                             for n in self.aliases]})
+        if path == "/v1/systemone" and request.method == "POST":
+            if self.raw is not None:
+                return httpx.Response(200, content=self.raw, headers={"content-type": "application/json"})
+            questions = json.loads(request.content)["questions"]
+            return json_response({"model": self.model, "answers": {q: {"noul": self.probability} for q in questions},
+                                  "usage": {"input_tokens": 100, "output_tokens": 0}})
+        return json_response({"detail": "Not Found"}, 404)

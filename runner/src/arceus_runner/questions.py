@@ -13,6 +13,8 @@ from arceus_runner.engine import EngineError
 from arceus_runner.gitops import GitError
 from arceus_runner.http import ServiceError
 from arceus_runner.integrations import Comment, key_part
+from arceus_runner.relevance import AS_OFF, NOT, UNADDRESSED, ticket_item
+from arceus_runner.review import ticket_signal
 from arceus_runner.screening import is_decision, trusted
 from arceus_runner.texts import (
     CONTINUE,
@@ -26,7 +28,7 @@ from arceus_runner.texts import (
 
 
 class Questions:
-    """Delivery's questions and /continue (Delivery's store, events, tracker, engine and workspace)."""
+    """Delivery's questions and /continue (Delivery's store, events, tracker, engine, workspace and addressing)."""
 
     def ask(self, task: Task, show: dict, review_asked: str = "", no_change: bool = False) -> None:
         """The question on the ticket, tagged needs-input: the agent's own, or what the reviewers asked when they
@@ -104,23 +106,30 @@ class Questions:
         return text, writers
 
     def check_answers(self) -> None:
-        """A comment from an allowed person after the question is the answer."""
+        """A comment from an allowed person after the question is the answer: with text or with files, and neither a
+        security reviewer's decision nor a request for a code review. With the relevance classifier off it is the
+        first such comment. With it on, people may be talking to each other while the agent waits: the first one the
+        classifier does not rule out is the answer (_answer), and it gets the bot's 👀 once the engine has it, unless
+        it went as it would with the classifier off. Until there is an answer the question waits as it does without
+        any comment: the reminder and the deadline count from when it was asked."""
         c = self.cfg.tracker
         for task in self.store.tasks("needs_input"):
             try:
                 if task.no_change_asked and self._closed_on_no_change(task):
                     continue
                 after = task.question_at_ms or 0
+                comments = self.tracker.comments(task.issue_db_id)
                 # >=: a reply in the same millisecond as the question counts. The engine dedups by
                 # message id, so a comment seen twice is sent once.
                 # A request for a code review is the reviewer's (code_review.py), never an answer to the agent.
-                candidates = [x for x in self.tracker.comments(task.issue_db_id)
+                candidates = [x for x in comments
                               if x.created >= after and x.author != c.bot_user and x.author in c.allowed_users
                               and not is_decision(x.text)
                               and not (self.reviewer and self.reviewer.claims(task.task_id, x))]
                 # A comment with a file and no text (a screenshot) is an answer too.
                 with_files = self.commented_files(task) if any(not x.text.strip() for x in candidates) else set()
-                answer = next((x for x in candidates if x.text.strip() or str(x.id) in with_files), None)
+                answer, eyes = self._answer(task, [x for x in candidates if x.text.strip() or str(x.id) in with_files],
+                                            comments)
                 if not answer:
                     self._unanswered(task)
                     continue
@@ -163,12 +172,77 @@ class Questions:
                 if self._after_send(task, reply, "answer_sent", untag=c.tags.needs_input, author=answer.author):
                     if new_tags is not None:
                         self._remember_tags(task, new_tags)
-                    if hasattr(self.store, "consume_signal"):
-                        self.store.consume_signal(f"yt-{answer.id}", task.task_id, "ticket", answer.author,
-                                                  answer.text, self.now().isoformat(), "answer")
-                    self.retry_pending()  # takes the needs-input tag off now, or on a later tick
+                    with self.store.transaction():  # the answer used and its reaction, together or not at all
+                        if hasattr(self.store, "consume_signal"):
+                            sig_id, at = ticket_signal(answer.id), self.now().isoformat()
+                            # One the classifier ruled out, edited since to mention the bot, is the answer after all.
+                            self.store.reopen_signal(sig_id, UNADDRESSED, answer.text, at)
+                            self.store.consume_signal(sig_id, task.task_id, "ticket", answer.author, answer.text, at,
+                                                      "answer")
+                        if eyes:
+                            self.taken(task, answer.id)
+                    self.retry_pending()  # takes the needs-input tag off now, and puts the 👀, or on a later tick
             except (ServiceError, EngineError, GitError, OSError) as e:  # OSError: a full disk, a file it may not write
                 self.events.emit("reconcile_failed", task_id=task.task_id, reason=str(e))
+
+    def _answer(self, task: Task, replies: list[Comment], comments: list[Comment]) -> tuple[Comment | None, bool]:
+        """The answer among the replies to the question, oldest first, and whether it gets the bot's 👀.
+
+        With the relevance classifier off it is the first reply, without the reaction. With it on it is the first
+        reply the classifier does not rule out. One that mentions the bot or has only files is not asked about and
+        gets the reaction, as does one the classifier takes for the answer or is not sure about. One it is sure is
+        not the answer is recorded, marked UNADDRESSED, and never asked about again: it is not the answer while the
+        classifier is on, even after it was switched off and on again since, and never comes up in a review round
+        later (ReviewLoop). Any other written before the classifier was switched on, or one it gave no answer on (it
+        is not asked again in this tick then), is the answer as with it off, without the reaction.
+
+        With the classifier on, the reply taken is kept with the question, with whether it gets the reaction, however
+        it was taken, as open_threads keeps what it read. The answer is read again on every tick until the engine
+        takes it (the workspace, the security screen or the engine may hold it back, and a crash may come between the
+        engine taking it and the runner recording that), and a later word of the classifier, which may differ for the
+        same reply, must never make another reply the answer. The one kept is the answer while it is still among the
+        replies; one deleted since leaves the choice to be made again. A reply is not asked about while another task
+        holds the workspace: it stands for the answer then, as with the classifier off, nothing goes before a later
+        tick, and nothing is kept."""
+        addressing = self.addressing
+        if not addressing.on():
+            return next(iter(replies), None), False
+        # By when the question was posted: a review's spec_conflict question keeps its id in a later attempt.
+        key = f"{task.task_id}:answer-of:{task.question_at_ms or key_part(task.question_id or '', keep_dash=True)}"
+        kept = self.store.action(key)
+        if kept:
+            data = json.loads(kept[1] or "{}")
+            answer = next((x for x in replies if str(x.id) == str(data.get("comment"))), None)
+            if answer:
+                return answer, bool(data.get("eyes"))
+        for x in replies:
+            if addressing.mentions_tracker_bot(x.text) or not x.text.strip():
+                return self._keep_answer(task, key, x, eyes=True)
+            sig_id = ticket_signal(x.id)
+            recorded = self.store.signal(sig_id)
+            if recorded and recorded.batch_id == UNADDRESSED:
+                continue  # people talking to each other, decided on an earlier tick
+            if x.created <= addressing.since_ms:
+                return self._keep_answer(task, key, x, eyes=False)
+            if self.workspace.waits(task):
+                return x, False
+            if not addressing.asks():
+                return self._keep_answer(task, key, x, eyes=False)
+            said = addressing.read(ticket_item("answer", task, x, comments, self.cfg.tracker.bot_user),
+                                   {"url": self.tracker.issue_url(task.task_id), "comment": x.id}, sig_id, "ticket",
+                                   x.text, self.now().isoformat())
+            if said == NOT:
+                continue
+            return self._keep_answer(task, key, x, eyes=said != AS_OFF)
+        return None, False
+
+    def _keep_answer(self, task: Task, key: str, answer: Comment, eyes: bool) -> tuple[Comment, bool]:
+        """The reply taken for the answer, kept under `key` until the engine has it (_answer)."""
+        payload = json.dumps({"comment": answer.id, "eyes": eyes})
+        with self.store.transaction():
+            self.store.action_intent(key, task.task_id, "answer_of", payload)
+            self.store.action_done(key, payload)
+        return answer, eyes
 
     # -- picking a failed task up again ---------------------------------------------------------
 

@@ -508,6 +508,34 @@ def test_factory_policy_follows_the_runner(tmp_path):
     assert FactoryPolicy.load(None, ["a"], "Open").queued_state == "Open"
 
 
+@pytest.mark.parametrize("relevance", ["", "relevance:\n  provider: off\n"])
+def test_the_guide_says_an_mr_note_needs_the_mention_while_the_runner_reads_by_where_a_comment_is(tmp_path, relevance):
+    """Without the runner's relevance classifier (absent, or `off`, which YAML reads as false) the agent hears only
+    MR notes that mention its bot, and any comment after its question is the answer."""
+    from assistant.factory import FactoryPolicy
+    f = factory_config(tmp_path)
+    f.write_text(f.read_text() + "code_host:\n  bot_user: acme-agent-bot\n" + relevance)
+    guide = FactoryPolicy.load(f).guide()
+    assert "must be addressed to the factory's bot — @acme-agent-bot" in guide
+    assert "does not pick up comments without the mention" in guide
+    assert "answer is any comment in the ticket" in guide
+    assert "classifier" not in guide and "👀" not in guide
+
+
+def test_the_guide_says_every_mr_note_is_read_with_the_relevance_classifier_on(tmp_path):
+    """With `relevance.provider: jev` the runner reads notes without the mention too and leaves out only what its
+    classifier is sure is not for the agent; a mention always reaches it, and what it took gets 👀."""
+    from assistant.factory import FactoryPolicy
+    f = factory_config(tmp_path)
+    f.write_text(f.read_text() + "code_host:\n  bot_user: acme-agent-bot\nrelevance:\n  provider: jev\n")
+    guide = FactoryPolicy.load(f).guide()
+    assert "reads every comment in its MRs, without the mention too" in guide
+    assert "mentions the factory's bot — @acme-agent-bot — always reaches the agent" in guide
+    assert "does not pick up comments without the mention" not in guide
+    assert "a comment that mentions the bot @Agent01 always counts" in guide
+    assert "the bot puts 👀 on the answer it took" in guide
+
+
 def test_old_database_gets_the_new_columns(tmp_path):
     import sqlite3
     db = tmp_path / "old.db"

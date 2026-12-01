@@ -96,7 +96,7 @@ slack:
     summaries_off_hours: false  # false: off-hours summaries wait for the working day
     idle_after: 15m             # nothing to take this long in working hours: said once
     question_reminder: 24h      # repeat an unanswered question or held text, in working hours
-    service_down_after: 10m     # tracker or code host silent this long
+    service_down_after: 10m     # tracker or code host silent this long; relevance classifier answering no call
     runner_lifecycle: false     # tell runner starts and stops
     restart_quiet: 10m          # starts/stops closer than this are counted, not told one by one
     daily_status: true          # a summary at the start of each working day
@@ -160,6 +160,19 @@ security:
     - a.smith
   model: auto                          # auto | sonnet | opus | exact id
   timeout: 3m
+
+# Which comments are meant for the agent. off: an MR note wakes it only with the bot's mention, every ticket comment
+# does. jev: every comment of a person is read, and only one TypeSafe's hosted classifier is sure is not for the agent
+# is left out; people's comments, with what they follow, then go to TypeSafe's API (in the US). Put its key
+# (token_env) in secrets.env before switching it on: in live mode the runner does not start without it, and the
+# console does not look there. `arceus-runner check` tries the key and the model. Details: docs/task-lifecycle.md.
+relevance:
+  provider: off                        # off | jev
+  model: jev-1.14.0                    # a version: TypeSafe moves jev-latest to each release, the thresholds fit one
+  # token_env: TYPESAFE_API_KEY        # the variable in secrets.env with its API key
+  timeout: 10s                         # 1s–1m; no answer in time: as with it off
+  addressed_at: 0.8                    # this likely or more: for the agent
+  not_addressed_at: 0.2                # this likely or less: not for it; in between: to the agent, logged as not sure
 
 # `/review` on a ticket in Code Review (by tracker.allowed_users): a separate task reviews, builds and
 # tests the open MRs. Approves (as code_host.approver) only when ready, CI green on the reviewed commit

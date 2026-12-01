@@ -1133,6 +1133,13 @@ class ReviewStore(TaskStore):
         for sid in ids:
             self.conn.execute("UPDATE signals SET batch_id = ? WHERE id = ? AND batch_id IS NULL", (why, sid))
 
+    def reopen_signal(self, sig_id: str, why: str, body: str, seen_at: str) -> bool:
+        """A signal dropped as `why` that holds after all (a note edited to mention the bot): it waits for the agent
+        again, with what it says now and seen now. False when it was not dropped so."""
+        cur = self.conn.execute("UPDATE signals SET batch_id = NULL, body = ?, seen_at = ?"
+                                " WHERE id = ? AND batch_id = ?", (body, seen_at, sig_id, why))
+        return cur.rowcount == 1
+
     def mark_replied(self, sig_id: str) -> None:
         self.conn.execute("UPDATE signals SET replied = 1 WHERE id = ?", (sig_id,))
 

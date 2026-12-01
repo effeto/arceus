@@ -40,6 +40,7 @@ from arceus_runner.integrations import (
     Repo,
 )
 from arceus_runner.questions import Questions
+from arceus_runner.relevance import Addressing, Relevance
 from arceus_runner.research import ResearchRuns
 from arceus_runner.screening import Classify, Gate, is_decision, trusted
 from arceus_runner.publish import Publisher
@@ -104,7 +105,8 @@ FETCHED_KEPT = 4  # deliveries whose fetched files are kept in memory while they
                   # 4 × materials.MAX_TOTAL_BYTES
 class Delivery(Questions, ResearchRuns, Journal):
     def __init__(self, cfg: Config, store: TaskStore, events: EventLog, tracker: IssueTracker, host: CodeHost,
-                 engine: Engine, git: Git, classify: Classify, now: Callable[[], datetime] = lambda: datetime.now(UTC)):
+                 engine: Engine, git: Git, classify: Classify, now: Callable[[], datetime] = lambda: datetime.now(UTC),
+                 relevance: Relevance | None = None):
         self.cfg = cfg
         self.store = store
         self.events = events
@@ -133,6 +135,8 @@ class Delivery(Questions, ResearchRuns, Journal):
         # for the workspace is not downloaded again on every tick.
         self._fetched: dict[tuple, tuple[tuple, list[materials.Material]]] = {}
         self.gate = Gate(self, classify)  # every text from people or CI passes it before the engine sees it
+        # Whether a person's comment is meant for the agent, when the relevance classifier is on (relevance.py).
+        self.addressing = Addressing(self, relevance)
         self.workspace = Workspace(cfg, store, events, git, engine, host, now)
         self.publisher = Publisher(cfg, store, events, git, host, tracker, self.workspace, fail=self.fail,
                                    comment_with_media=self.comment_with_media, hold_back=self.platforms_missing,

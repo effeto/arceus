@@ -280,7 +280,8 @@ class SlackNotify(Strict):
     summaries_off_hours: bool = False                   # off hours the summary waits for the working day
     idle_after: Duration = timedelta(minutes=15)        # nothing to take this long, in working hours: said once
     question_reminder: Duration = timedelta(hours=24)   # an unanswered question or held text: again, in working hours
-    service_down_after: Duration = timedelta(minutes=10)  # the tracker or code host unreachable this long
+    # The tracker or code host unreachable this long, or the relevance classifier answering no call: a warning.
+    service_down_after: Duration = timedelta(minutes=10)
     runner_lifecycle: bool = False                      # tell the runner's starts and stops (off: events.jsonl only)
     restart_quiet: Duration = timedelta(minutes=10)     # starts and stops closer than this are counted, not told
     daily_status: bool = True                           # one status at the start of each working day
@@ -464,6 +465,37 @@ class SecurityConfig(Strict):
     reviewers: list[str] = []
     model: str = Field(default="auto", pattern=MODEL_NAME)  # the classifier's Claude model; auto: the CLI's default
     timeout: Duration = timedelta(minutes=3)
+
+
+class RelevanceConfig(Strict):
+    """Whether a person's comment is meant for the agent (relevance.py): a classifier says how likely it is, and the
+    runner decides by the two thresholds. Off by default: where a comment is written alone decides."""
+    # jev: TypeSafe's hosted classifier, which reads the comments people write. YAML reads a bare `off` as false.
+    provider: Annotated[Literal["off", "jev"], BeforeValidator(lambda v: "off" if v is False else v)] = "off"
+    # A version, not the jev-latest alias: TypeSafe moves the alias to each new release, and the thresholds below are
+    # tuned on one version.
+    model: str = Field(default="jev-1.14.0", pattern=MODEL_NAME)
+    token_env: str = "TYPESAFE_API_KEY"  # the provider's API key in secrets.env
+    timeout: Duration = timedelta(seconds=10)
+    # A probability this high or higher: the comment is for the agent; this low or lower: it is not, and only then is
+    # it kept from the agent. In between the runner is not sure: the comment goes to the agent, marked so in the log.
+    addressed_at: float = Field(default=0.8, ge=0, le=1)
+    not_addressed_at: float = Field(default=0.2, ge=0, le=1)
+
+    _check_env = field_validator("token_env")(_env_name)
+
+    @field_validator("timeout")
+    @classmethod
+    def _timeout(cls, v: timedelta) -> timedelta:
+        if not timedelta(seconds=1) <= v <= timedelta(minutes=1):
+            raise ValueError("between 1s and 1m: the runner waits for the answer in its tick")
+        return v
+
+    @model_validator(mode="after")
+    def _order(self) -> RelevanceConfig:
+        if self.not_addressed_at >= self.addressed_at:
+            raise ValueError("not_addressed_at must be lower than addressed_at: in between, the runner is not sure")
+        return self
 
 
 # What a person reviews before merge whatever the review agent thinks of it: a changed file that matches
@@ -971,6 +1003,7 @@ class Config(Strict):
     health: HealthConfig = HealthConfig()
     bulava: BulavaConfig = BulavaConfig()
     security: SecurityConfig = SecurityConfig()
+    relevance: RelevanceConfig = RelevanceConfig()
     review_agent: ReviewAgentConfig = ReviewAgentConfig()
     qa: QaConfig = QaConfig()
     architect: ArchitectConfig = ArchitectConfig()
@@ -1110,10 +1143,12 @@ class Secrets:
     approver: str | None = None  # code_host.approver's token
     slack_webhook: str | None = None  # slack.webhook_env's URL: a secret as a whole and by its last part
     register: str | None = None  # secops.register.token_env's, for an advisory register that names one
+    relevance: str | None = None  # relevance.token_env's, with relevance.provider: jev in live mode
 
     def values(self) -> list[str]:
         hook = [self.slack_webhook, self.slack_webhook.rstrip("/").rsplit("/", 1)[-1]] if self.slack_webhook else []
-        return [v for v in (self.tracker, self.code_host, self.slack, self.approver, self.register, *hook) if v]
+        return [v for v in (self.tracker, self.code_host, self.slack, self.approver, self.register, self.relevance,
+                            *hook) if v]
 
     def __repr__(self) -> str:  # never print tokens by accident
         return "Secrets(<redacted>)"
@@ -1146,6 +1181,8 @@ def load_secrets(cfg: Config, environ: dict[str, str] | None = None) -> Secrets:
         wanted["code_host.approver"] = cfg.code_host.approver.token_env
     if cfg.secops.enabled and cfg.secops.register_section.token_env:
         wanted["secops.register"] = cfg.secops.register_section.token_env
+    if cfg.relevance.provider == "jev" and cfg.mode == "live":  # only live work asks it (loop.run)
+        wanted["relevance"] = cfg.relevance.token_env
     found = {k: get(v) for k, v in wanted.items()}
     for k, v in wanted.items():
         if not found[k]:
@@ -1163,4 +1200,4 @@ def load_secrets(cfg: Config, environ: dict[str, str] | None = None) -> Secrets:
         raise ConfigError(problems)
     return Secrets(tracker=found["tracker"], code_host=found["code_host"], slack=found.get("slack"),
                    approver=found.get("code_host.approver"), slack_webhook=webhook,
-                   register=found.get("secops.register"))
+                   register=found.get("secops.register"), relevance=found.get("relevance"))

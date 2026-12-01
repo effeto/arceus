@@ -20,6 +20,7 @@ from arceus_runner.db import ReviewStore as TaskStore
 from arceus_runner.engine import Engine
 from arceus_runner.events import EventLog
 from arceus_runner.gitops import Git, GitAuth
+from arceus_runner.relevance import Classify, Relevance
 
 from .conftest import GL_TOKEN, FakeClock, example_raw, providers, read_events
 from .fakes import FakeGitLab, FakeScreen, FakeYouTrack
@@ -57,7 +58,7 @@ def _origins_template() -> Path:
 
 class World:
     def __init__(self, tmp: Path, secrets, engine_dir: Path | None = None, engine_env: dict | None = None,
-                 settings: dict | None = None):
+                 settings: dict | None = None, relevance: Classify | None = None):
         self.tmp = tmp
         self.engine_env = dict(engine_env or {})
         if engine_dir is None:
@@ -105,6 +106,8 @@ class World:
         self.yt = FakeYouTrack()
         self.gl = FakeGitLab()
         self.screen = FakeScreen()
+        # The relevance classifier (a FakeRelevance) the runner asks, or None: off. A test switches it with restart().
+        self.relevance = Relevance(self.cfg.relevance, relevance) if relevance is not None else None
         for name, origin in self.origins.items():
             self.gl.urls[name] = str(origin)
         self.store = TaskStore(self.cfg.paths.db)
@@ -115,7 +118,8 @@ class World:
         tracker, host = providers(self.cfg, self.secrets, self.yt, self.gl, self.clock)
         g = Git(GitAuth(self.cfg.code_host.url, "bot", GL_TOKEN), "ACME Agent", "bot@example.com")
         return loop.Runner(self.cfg, self.store, self.events, tracker, host, now=lambda: self.now, mono=self.clock,
-                           engine=Engine(self.cfg, extra_env=self.engine_env), git=g, classify=self.screen)
+                           engine=Engine(self.cfg, extra_env=self.engine_env), git=g, classify=self.screen,
+                           relevance=self.relevance)
 
     def tick(self) -> None:
         self.runner.tick()

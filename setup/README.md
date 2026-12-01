@@ -68,7 +68,7 @@ nano ~/arceus/data/secrets.env                          # YOUTRACK_TOKEN and GIT
 SUPERVISOR_PROFILE=server night-shift doctor --server --json --probe   # one real request to each model
 ```
 
-`check` prints one line per mistake and names the field: a state that is not in the workflow, a tag that does not exist, a token that belongs to someone else, a repository that is not in the group. The runner does not start while any line is `FAIL`.
+`check` prints one line per mistake and names the field: a state that is not in the workflow, a tag that does not exist, a token that belongs to someone else, a repository that is not in the group. The runner does not start while any line is `FAIL`. With `relevance.provider: jev` in `mode: live` it also tries TypeSafe's key and the model (`relevance.*`), which the runner itself never waits for; it does not start without the key, though, so `TYPESAFE_API_KEY` goes into `secrets.env` before the setting goes on (in `observe` nothing asks the classifier, and the key is not needed) ([docs/task-lifecycle.md](../docs/task-lifecycle.md#comments-meant-for-the-agent)).
 
 `config.yaml` names the issue tracker in `tracker:` and the code host in `code_host:`, each with a `type` (`youtrack`, `gitlab`). The keys at the top of each section mean the same for any provider; the rest belong to that type ([config.example.yaml](../config/config.example.yaml)).
 
@@ -146,7 +146,7 @@ The runner reports to the project's channel through a Slack incoming webhook: wh
 | Reminder of an unanswered question or a held text, with the mention | every `question_reminder` (24h) | working hours only |
 | Nothing to take: the queue is empty, what waits on people, and what the agent can be given (the queue tag, research, `/continue`, code review on request: how to ask and what it does, or that it is off and how to turn it on; with MRs waiting on people, that the agent can review them) | `idle_after` (15m) with nothing running, queued or waiting on a person | once per idle spell, working hours only; a tracker outage does not start a new spell |
 | Status: in work, waiting for answers, in code review, failed in the last day, the queue | the first pass of each working day | once a day |
-| A health check fails; the tracker or the code host does not answer for `service_down_after` (10m); a warning such as low disk or an expiring token; each one back to normal | the change | once per change |
+| A health check fails; the tracker or the code host does not answer for `service_down_after` (10m), or the relevance classifier answers no call for as long; a warning such as low disk or an expiring token; each one back to normal | the change | once per change |
 | A pass that raised | the error | at most once an hour |
 | Runner started (and how long it was down), stopped: off by default, `runner_lifecycle: true` turns it on | start and stop; restarts closer than `restart_quiet` (10m) are counted into the next start | once per start or stop |
 

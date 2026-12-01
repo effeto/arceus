@@ -59,6 +59,14 @@ Some capabilities are optional. Without them the flow keeps working, with less:
 | The queue's fields (`Issue.order` from `queued()`, for `tracker.queue_order`) | every field counts as empty: the queue goes by when tickets were tagged |
 | Approval (`supports_approval`, `approve`, `revoke`; `code_host.approver`) | the review agent says what it found in a note and approves nothing |
 | Links to a file at a commit (`file_url`) | a test run's report names the suspected file and commit without a link |
+| A mention of the bot on the tracker (`mentions_bot`) | with the [relevance classifier](#the-relevance-classifier) on, a ticket comment that mentions the bot is asked about like any other, and may be kept from the agent |
+
+## The relevance classifier
+
+Which comments people write are meant for the agent can be asked of a classifier ([task-lifecycle.md](task-lifecycle.md#comments-meant-for-the-agent)): the flow hands it a comment with what it follows (`relevance.Item`) and gets a probability back, and the runner decides by `relevance`'s thresholds. One provider ships, optional and off by default: TypeSafe's hosted Jev (`relevance.provider: jev`, [`jev.py`](../runner/src/arceus_runner/jev.py)), over `ServiceClient` like the others, so its failures pause it the same way. Another is added to the runner itself, as a value of `relevance.provider`; there is no `type` for a module of your own.
+
+- **Its key** goes in `secrets.env` under the name in `relevance.token_env` (`TYPESAFE_API_KEY`). With `provider: jev` and no key the runner does not start in `mode: live`, so the key goes in before the setting does (`observe` neither needs nor reads it) ([security.md](security.md#the-relevance-classifier) says what TypeSafe sees).
+- **`arceus-runner check`** asks TypeSafe: `relevance.auth` (the key is taken), `relevance.model` (TypeSafe lists the model, or it is a version such as `jev-1.14.0`, which it takes whether listed or not), and `relevance.reachable` or `relevance.request` when it could not be asked. `arceus-runner run` never asks before it starts: while the classifier does not answer, comments are read as with it off, and the `relevance.classifier` health check warns, once no call has had an answer for `slack.notify.service_down_after`, without stopping new tasks.
 
 ## Adding an advisory register
 

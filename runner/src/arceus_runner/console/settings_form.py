@@ -43,6 +43,8 @@ TITLES = {
     "health": ("Health", "When disk, memory and tokens are a warning or a failure."),
     "bulava": ("Engine and models", "Claude's and Codex's models and depth, and what a task does without Codex."),
     "security": ("Security screen", "Who decides on held texts, the classifier's model."),
+    "relevance": ("Comments for the agent", "Whether a classifier tells which comments are meant for the agent, and "
+                                            "how sure it has to be."),
     "review_agent": ("Code review on request", "/review on a ticket: what it checks per repository."),
     "qa": ("Test runs", "Testing the platform: on/off, schedule, where reports go."),
     "architect": ("Architecture reviews", "On/off, schedule, which repositories, what is not the team's."),
@@ -61,15 +63,15 @@ SETUP_KEYS = ("console", "paths", "bulava.mcp_config", "metrics", "assistant.ena
 
 # Settings the console shows and never changes: they decide what runs on the machine (a shell command, the engine,
 # the agent's MCP servers, the files the runner reads its environment and tokens from) or where the tokens go (the
-# tracker's and the code host's address, the names of their tokens, Slack's), and how the console itself is
-# reached, and the folders the runner removes things in (qa.workspace: the test runs' checkouts). Changed in such a
-# way, the console would be a way to run code on the VM, to delete there, or to send its tokens elsewhere; they are set
-# on the server, over SSH.
+# tracker's and the code host's address, the names of their tokens, Slack's, the relevance classifier's: its key is
+# sent to its provider), and how the console itself is reached, and the folders the runner removes things in
+# (qa.workspace: the test runs' checkouts). Changed in such a way, the console would be a way to run code on the VM,
+# to delete there, or to send its tokens elsewhere; they are set on the server, over SSH.
 LOCKED_KEYS = ("paths", "health.devstack_check", "bulava.mcp_config", "tracker.type", "tracker.url",
                "tracker.token_env", "code_host.type", "code_host.url", "code_host.token_env", "code_host.approver",
                "slack.token_env", "slack.webhook_env", "console", "metrics", "qa.instructions", "qa.reports",
                "qa.workspace", "architect.instructions", "architect.reports", "secops.register", "secops.instructions",
-               "secops.reports",
+               "secops.reports", "relevance.token_env",
                "assistant.claude_bin", "assistant.codex_bin", "assistant.ticket_engine", "assistant.home", "assistant.secrets",
                "assistant.persona_file", "assistant.knowledge_file", "assistant.port")
 

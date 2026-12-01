@@ -134,6 +134,8 @@ class IssueTracker(Protocol):
     in_state (missing: the code review answers only on tickets whose merge requests the runner opened);
     react (missing: a command the runner took gets no reaction, only what follows from it).
     edit_comment (missing: the comment that says the agent took a ticket is not kept up to date).
+    mentions_bot (missing: no comment counts as mentioning the bot, so with the relevance classifier on every one is
+    asked about).
     """
 
     name: str            # the service in health checks, metrics and events: "youtrack"
@@ -222,6 +224,10 @@ class IssueTracker(Protocol):
 
     def mention(self, user: str) -> str:
         """How a comment addresses a person so the tracker notifies them: "@j.doe"."""
+
+    def mentions_bot(self, text: str) -> bool:
+        """The text addresses the bot the way the tracker writes a mention: with the relevance classifier on, such a
+        comment goes to the agent without asking it. Optional (see above)."""
 
     def user_exists(self, login: str) -> bool:
         """An active user with this login: `arceus-runner check` verifies the allowlists with it."""
@@ -370,7 +376,8 @@ class CodeHost(Protocol):
         """Every note of every thread, so a late reply in an old thread is seen too."""
 
     def mentions_bot(self, text: str) -> bool:
-        """The text addresses the bot the way the host writes a mention: only such a note asks the agent."""
+        """The text addresses the bot the way the host writes a mention: such a note always asks the agent; one
+        without it asks only on the relevance classifier's word (relevance.py), and with the classifier off never."""
 
     def failed_jobs(self, repo_id: Id, ci_id: Id) -> list[FailedJob]: ...
 
