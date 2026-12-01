@@ -152,8 +152,22 @@ class IssueTrackerConfig(Strict):
     tags_on: TagsOn = TagsOn()
     states: TrackerStates
     progress_comment: bool = True
+    # The tracker's fields whose values decide which queued ticket starts first, the most significant first
+    # ([Priority, Severity]): each by the position of its value in the field's own list, an empty value after every
+    # other; tickets equal in all of them by when they were tagged. Empty: by when they were tagged alone.
+    queue_order: list[str] = []
 
     _check_env = field_validator("token_env")(_env_name)
+
+    @field_validator("queue_order")
+    @classmethod
+    def _queue_order(cls, v: list[str]) -> list[str]:
+        for name in v:
+            if not name.strip() or name.strip() != name:
+                raise ValueError(f"tracker.queue_order: {name!r} is not a field name")
+        if len(set(v)) != len(v):
+            raise ValueError("tracker.queue_order names a field twice")
+        return v
 
     @model_validator(mode="after")
     def _platforms(self) -> IssueTrackerConfig:

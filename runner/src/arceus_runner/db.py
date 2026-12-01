@@ -64,6 +64,36 @@ class TriggerDecision:
     author: str
     accepted: bool
     announced: bool
+    # Its values of the queue's fields, as accepted_untaken() ordered it by: (field, the value's name or "" when empty).
+    order: tuple[tuple[str, str], ...] = ()
+
+
+# runner_state's key for the queue's fields as the tracker last gave them (TaskStore.set_queue_order).
+QUEUE_ORDER = "queue_order"
+
+
+def _queue_snapshot(raw: str | None) -> tuple[list[str], dict[str, list[tuple[int | None, str]]]]:
+    """The fields and each queued issue's values in them, from runner_state's JSON; nothing when there is none or it
+    is not what set_queue_order writes (the queue then goes by tag, as with no fields set)."""
+    try:
+        value = json.loads(raw) if raw else None
+    except ValueError:
+        return [], {}
+    if not isinstance(value, dict) or not isinstance(value.get("fields"), list) \
+            or not isinstance(value.get("issues"), dict):
+        return [], {}
+    fields = [str(f) for f in value["fields"]]
+    issues: dict[str, list[tuple[int | None, str]]] = {}
+    for key, order in value["issues"].items():
+        if not isinstance(order, list) or len(order) != len(fields):
+            continue
+        pairs = []
+        for item in order:
+            place, name = (item + [None, ""])[:2] if isinstance(item, list) else (None, "")
+            ok = isinstance(place, int) and not isinstance(place, bool)
+            pairs.append((place if ok else None, str(name or "")))
+        issues[str(key)] = pairs
+    return fields, issues
 
 
 class Store:
@@ -291,17 +321,70 @@ class TaskStore(Store):
         return task
 
     def accepted_untaken(self) -> list[TriggerDecision]:
-        """Accepted triggers whose issue the runner has not taken yet, oldest tag first. Only an issue's newest
-        decision counts: a later tag by someone not on the list overrides an earlier approval. A ticket whose
-        merge requests the runner only reviewed has not been taken: the agent may still be given it."""
+        """Accepted triggers whose issue the runner has not taken yet, in the order they are to start: by the
+        queue's fields as last read (set_queue_order), most significant first, an empty value after every other;
+        tickets equal in all of them, and every ticket when no fields are set, oldest tag first. Only an issue's
+        newest decision counts: a later tag by someone not on the list overrides an earlier approval. A ticket
+        whose merge requests the runner only reviewed has not been taken: the agent may still be given it.
+
+        The decisions and the queue's order come from one statement, so a reader in another process (the console)
+        never pairs a queue with an order written after it."""
         rows = self.conn.execute(
-            "SELECT d.* FROM trigger_decisions d LEFT JOIN tasks t ON t.task_id = d.issue_key"
+            "SELECT d.*, (SELECT value FROM runner_state WHERE key = ?) AS queue_order"
+            " FROM trigger_decisions d LEFT JOIN tasks t ON t.task_id = d.issue_key"
             " WHERE d.accepted = 1 AND (t.task_id IS NULL OR t.kind = 'review')"
             " AND NOT EXISTS (SELECT 1 FROM trigger_decisions n"
-            " WHERE n.issue_key = d.issue_key AND n.tagged_at_ms > d.tagged_at_ms) ORDER BY d.tagged_at_ms"
+            " WHERE n.issue_key = d.issue_key AND n.tagged_at_ms > d.tagged_at_ms) ORDER BY d.tagged_at_ms",
+            (QUEUE_ORDER,),
         ).fetchall()
-        return [TriggerDecision(r["issue_key"], r["tag_activity_id"], r["author"], True, bool(r["announced"]))
-                for r in rows]
+        fields, issues = _queue_snapshot(rows[0]["queue_order"] if rows else None)
+        empty: list[tuple[int | None, str]] = [(None, "")] * len(fields)
+
+        def order(key: str) -> list[tuple[int | None, str]]:
+            return issues.get(key, empty)  # not seen in the queue by the last read: empty in every field
+
+        decisions = [TriggerDecision(r["issue_key"], r["tag_activity_id"], r["author"], True, bool(r["announced"]),
+                                     tuple((f, name) for f, (_, name) in zip(fields, order(r["issue_key"]))))
+                     for r in rows]
+        if fields:
+            # Stable: tickets equal in every field keep the tag order of the statement.
+            decisions.sort(key=lambda d: [(1, 0) if place is None else (0, place) for place, _ in order(d.issue_key)])
+        return decisions
+
+    def set_queue_order(self, fields: list[str], issues: dict[str, tuple[tuple[int | None, str], ...]]) -> None:
+        """What the tracker said of the queue's fields, for exactly the issues queued now (Issue.order by key): it
+        replaces what was there. Not written again when nothing changed."""
+        value = {"fields": list(fields), "issues": {k: [list(v) for v in order] for k, order in issues.items()}}
+        if self._queue_order_raw() != json.dumps(value, ensure_ascii=False, default=str):
+            self.set_state(QUEUE_ORDER, value)
+
+    def forget_queue_order(self, keep_for: list[str]) -> bool:
+        """Drop the queue's order unless it was read for exactly the fields `keep_for` (the config changed, or the
+        order is off): it no longer says anything, and the queue goes by tag until the tracker is read again. True
+        when it was dropped."""
+        raw = self._queue_order_raw()
+        if raw is None or raw == "null":
+            return False
+        if keep_for and _queue_snapshot(raw)[0] == list(keep_for):
+            return False
+        self.set_state(QUEUE_ORDER, None)
+        return True
+
+    def _queue_order_raw(self) -> str | None:
+        row = self.conn.execute("SELECT value FROM runner_state WHERE key = ?", (QUEUE_ORDER,)).fetchone()
+        return row[0] if row else None
+
+    # -- what the runner says about itself (the console reads it) --
+
+    def set_state(self, key: str, value: object) -> None:
+        self.conn.execute("INSERT INTO runner_state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET "
+                          "value = excluded.value, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+                          (key, json.dumps(value, ensure_ascii=False, default=str)))
+
+    def state(self, key: str) -> tuple[object, str] | None:
+        """The value and when it was written, or None."""
+        row = self.conn.execute("SELECT value, updated_at FROM runner_state WHERE key = ?", (key,)).fetchone()
+        return (json.loads(row["value"]), row["updated_at"]) if row else None
 
     # -- how far a task's engine steps were written out (progress.py) --
 
@@ -676,18 +759,6 @@ class ArchFinding:
 
 class ReviewStore(TaskStore):
     """The review loop's records, next to the tasks."""
-
-    # -- what the runner says about itself (the console reads it) --
-
-    def set_state(self, key: str, value: object) -> None:
-        self.conn.execute("INSERT INTO runner_state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET "
-                          "value = excluded.value, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
-                          (key, json.dumps(value, ensure_ascii=False, default=str)))
-
-    def state(self, key: str) -> tuple[object, str] | None:
-        """The value and when it was written, or None."""
-        row = self.conn.execute("SELECT value, updated_at FROM runner_state WHERE key = ?", (key,)).fetchone()
-        return (json.loads(row["value"]), row["updated_at"]) if row else None
 
     # -- the review agent (code_review.py) --
 

@@ -77,6 +77,10 @@ class Issue:
     summary: str
     created: int   # ms since epoch
     updated: int
+    # Its values of the fields in tracker.queue_order, in that order, as queued() read them: each the value's
+    # position in the field's own list (0 is the first) and its name; (None, "") when the field is empty. Only
+    # queued() fills it, and only when tracker.queue_order names fields.
+    order: tuple[tuple[int | None, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -146,7 +150,9 @@ class IssueTracker(Protocol):
         """One line for the security screen: what the client's own tracker is, by address."""
 
     def queued(self) -> list[Issue]:
-        """Issues waiting for the agent: in the `queued` state with the `queue` tag, oldest first."""
+        """Issues waiting for the agent: in the `queued` state with the `queue` tag, oldest first. With
+        tracker.queue_order set, each with its `order`: a tracker that cannot read those fields leaves it empty, and
+        the queue then goes by when the tickets were tagged."""
 
     def trigger(self, issue: Issue) -> Trigger | None:
         """Who put the `queue` tag on this issue most recently, read from the tracker's own history.

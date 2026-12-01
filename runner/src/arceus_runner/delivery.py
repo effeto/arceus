@@ -149,7 +149,7 @@ class Delivery(Questions, ResearchRuns, Journal):
             return
         if self.store.has_pending_review() or self._continues_waiting() or self.workspace.others_waiting():
             return  # fixes for open MRs, resumed tasks, requested code reviews and background runs go first
-        for decision in self.store.accepted_untaken():
+        for decision in self.store.accepted_untaken():  # by tracker.queue_order's fields, then by tag
             if self.skipped(decision):
                 continue
             if self.start(decision):
@@ -161,14 +161,21 @@ class Delivery(Questions, ResearchRuns, Journal):
     def start(self, decision: TriggerDecision) -> bool:
         """Take one queued ticket. False if it is not takeable now (and was skipped)."""
         c = self.cfg.tracker
-        details = self.tracker.issue(decision.issue_key)
-        tags = self.tracker.tags(details.db_id)
+        try:
+            details = self.tracker.issue(decision.issue_key)
+            tags = self.tracker.tags(details.db_id)
+            # The decision was made when the tag was seen. Whoever put it on since is who queued the ticket now:
+            # someone the tracker cannot name, or someone not on the list, does not inherit an earlier approval.
+            now = self.tracker.trigger(Issue(details.db_id, details.key, details.summary, 0, 0)) \
+                if details.state == c.states.queued and c.tags.queue in tags else None
+        except (NotFound, BadRequest) as e:
+            # This one ticket cannot be read (deleted, or its history refused): the next one in the queue is tried
+            # now and this one again on the next pass, as the tracker's poll skips it. Nothing of it was taken yet.
+            self.events.emit("issue_skipped", task_id=decision.issue_key, reason=str(e))
+            return False
         if details.state != c.states.queued or c.tags.queue not in tags:
             return self._not_taken(decision, f"no longer queued (state {details.state!r}, "
                                              f"tag present: {c.tags.queue in tags})")
-        # The decision was made when the tag was seen. Whoever put it on since is who queued the ticket now:
-        # someone the tracker cannot name, or someone not on the list, does not inherit an earlier approval.
-        now = self.tracker.trigger(Issue(details.db_id, details.key, details.summary, 0, 0))
         if now is None or now.id != decision.tag_activity_id:
             return self._not_taken(decision, "the tag was set again since it was approved, "
                                              f"{f'by {now.author}' if now and now.author else 'by someone unknown'}")
@@ -204,8 +211,9 @@ class Delivery(Questions, ResearchRuns, Journal):
             **base, state="claimed", repo="", repo_path=str(self.cfg.paths.workspace),
             branch=f"{self.cfg.code_host.branch_prefix}{details.key}-{slugify(details.summary)}",
             extra_repos=json.dumps(names))
+        # queue_order: the values of tracker.queue_order's fields it was put ahead by ("" for an empty one).
         self.events.emit("task_claimed", task_id=task.task_id, author=task.tag_author, repos=names,
-                         branch=task.branch, kind=task.kind)
+                         branch=task.branch, kind=task.kind, queue_order=dict(decision.order) or None)
         self.workspace.notes_file(task).unlink(missing_ok=True)  # left by a runner.db made anew: not this task's
         self._take(task, repos, details)
         return True
