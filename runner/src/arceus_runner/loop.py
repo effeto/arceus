@@ -529,8 +529,9 @@ def run(cfg: Config, secrets: Secrets, once: bool = False, config_sha: str | Non
             classify = ClaudeClassifier(classifier_env(engine.token_env()), cfg.security.model,
                                         cfg.security.timeout.total_seconds())
             git = Git(host.git_auth(), cfg.code_host.git_author.name, cfg.code_host.git_author.email)
-            if cfg.relevance.provider == "jev":
+            if cfg.relevance.provider == "jev" and secrets.relevance:
                 # Whom people's comments are meant for: only live work reads them for the agent (relevance.py).
+                # Without its key there is none, and comments are read as with it off; health says why.
                 jev = build_jev(cfg, secrets)
                 stack.callback(jev.close)
                 relevance = Relevance(cfg.relevance, jev)

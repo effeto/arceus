@@ -11,8 +11,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from arceus_runner import checks
+from arceus_runner import checks, cli
 from arceus_runner.checks import Check, run_online_checks
+from arceus_runner.cli import EXIT_CHECK_FAILED, EXIT_OK, main
 from arceus_runner.config import ConfigError, RelevanceConfig, load_config, load_secrets
 from arceus_runner.events import EventLog
 from arceus_runner.jev import (COMMENT_CHARS, EARLIER, EARLIER_CHARS, QUESTIONS, SAID_CHARS, SUMMARY_CHARS, Jev,
@@ -353,15 +354,19 @@ def with_secrets(tmp_path: Path, text: str, mode: str = "live", **relevance) -> 
     return write(tmp_path, raw)
 
 
-def test_with_jev_the_runner_needs_its_key(tmp_path):
-    with pytest.raises(ConfigError) as e:
-        load_secrets(load_config(with_secrets(tmp_path, "YOUTRACK_TOKEN=a1\nGITLAB_TOKEN=g1\n" + HOOK,
+def test_with_jev_and_no_key_the_secrets_load_without_one(tmp_path):
+    """A missing key keeps the runner from nothing: it reads comments as with the classifier off (loop.run), while
+    every other secret it needs is still required."""
+    s = load_secrets(load_config(with_secrets(tmp_path, "YOUTRACK_TOKEN=a1\nGITLAB_TOKEN=g1\n" + HOOK,
                                               provider="jev")), environ={})
-    assert e.value.problems == [
-        f"relevance.token_env: TYPESAFE_API_KEY is not set in {tmp_path / 'secrets.env'} or the environment"]
-    with pytest.raises(ConfigError, match="relevance.token_env: JEV_KEY is not set"):
-        load_secrets(load_config(with_secrets(tmp_path, f"YOUTRACK_TOKEN=a1\nGITLAB_TOKEN=g1\nTYPESAFE_API_KEY={KEY}\n"
+    assert (s.tracker, s.code_host, s.relevance) == ("a1", "g1", None)
+    s = load_secrets(load_config(with_secrets(tmp_path, f"YOUTRACK_TOKEN=a1\nGITLAB_TOKEN=g1\nTYPESAFE_API_KEY={KEY}\n"
                                                         + HOOK, provider="jev", token_env="JEV_KEY")), environ={})
+    assert s.relevance is None and KEY not in s.values()   # the variable relevance.token_env names, no other
+    with pytest.raises(ConfigError) as e:
+        load_secrets(load_config(with_secrets(tmp_path, "YOUTRACK_TOKEN=a1\n" + HOOK, provider="jev")), environ={})
+    assert e.value.problems == [
+        f"code_host.token_env: GITLAB_TOKEN is not set in {tmp_path / 'secrets.env'} or the environment"]
 
 
 def test_the_key_is_read_from_secrets_env_and_never_reaches_the_event_log(tmp_path):
@@ -512,7 +517,8 @@ def test_check_fails_an_answer_the_runner_cannot_use(cfg, keyed, api, answer, wh
     assert check(cfg, keyed, api) == unusable(why)
 
 
-def test_only_check_asks_typesafe_and_run_never_does(cfg, secrets, keyed, api, monkeypatch):
+def online(monkeypatch, api: FakeJev) -> None:
+    """The online checks talk to the fake tracker, code host and TypeSafe."""
     from arceus_runner import jev as jev_mod
     real_yt, real_gl, real_jev = checks.build_tracker, checks.build_code_host, jev_mod.build_jev
     monkeypatch.setattr(checks, "build_tracker", lambda c, s: real_yt(c, s, transport=httpx.MockTransport(
@@ -520,6 +526,10 @@ def test_only_check_asks_typesafe_and_run_never_does(cfg, secrets, keyed, api, m
     monkeypatch.setattr(checks, "build_code_host", lambda c, s: real_gl(c, s, transport=httpx.MockTransport(
         FakeGitLab())))
     monkeypatch.setattr(jev_mod, "build_jev", lambda c, s: real_jev(c, s, transport=httpx.MockTransport(api)))
+
+
+def test_only_check_asks_typesafe_and_run_never_does(cfg, secrets, keyed, api, monkeypatch):
+    online(monkeypatch, api)
     jev_on = {"relevance": cfg.relevance.model_copy(update={"provider": "jev"})}
     on, observing = cfg.model_copy(update={**jev_on, "mode": "live"}), cfg.model_copy(update=jev_on)
 
@@ -533,3 +543,45 @@ def test_only_check_asks_typesafe_and_run_never_does(cfg, secrets, keyed, api, m
     assert observing.mode == "observe" and secrets.relevance is None
     assert named(run_online_checks(observing, secrets, optional=True)) == []
     assert len(api.requests) == 1
+
+
+def run_check(tmp_path: Path, capsys, secrets_text: str, *args: str) -> tuple[int, dict[str, dict]]:
+    """`arceus-runner check` in live mode with `relevance.provider: jev`: its exit code and its checks by name."""
+    rc = main(["--config", str(with_secrets(tmp_path, secrets_text, provider="jev")), "check", "--json", *args])
+    return rc, {c["name"]: c for c in json.loads(capsys.readouterr().out)["checks"]}
+
+
+@pytest.mark.parametrize("offline", [True, False])
+def test_check_without_the_key_fails_on_it_and_shows_every_other_check(tmp_path, capsys, monkeypatch, api, offline):
+    """The runner starts without it and only warns (Addressing.health); `check`, which an operator runs and which
+    keeps nothing from starting, fails on it, offline too, goes on with the rest and asks TypeSafe nothing."""
+    online(monkeypatch, api)
+    monkeypatch.setattr(cli, "require_mode_ready", lambda c, p: None)  # the engine is not what this is about
+    rc, found = run_check(tmp_path, capsys, "YOUTRACK_TOKEN=a1\nGITLAB_TOKEN=g1\n" + HOOK,
+                          *(["--offline"] if offline else []))
+    assert found["relevance.token_env"] == Check(
+        "relevance.token_env", "fail", f"TYPESAFE_API_KEY is not set in {tmp_path / 'secrets.env'}: comments are "
+                                       "read as with the classifier off; put the key there and restart the "
+                                       "runner").as_dict()
+    assert rc == EXIT_CHECK_FAILED and [n for n, c in found.items() if c["status"] == "fail"] == ["relevance.token_env"]
+    assert {"config", "config.mode", "config.models", "config.secops"} <= found.keys()
+    assert ("youtrack.project" in found) is (not offline) and ("slack.webhook" in found) is (not offline)
+    assert [n for n in found if n.startswith("relevance.")] == ["relevance.token_env"] and api.requests == []
+
+
+def test_check_in_observe_mode_looks_for_no_key(tmp_path, capsys):
+    path = with_secrets(tmp_path, "YOUTRACK_TOKEN=a1\nGITLAB_TOKEN=g1\n" + HOOK, mode="observe", provider="jev")
+    assert main(["--config", str(path), "check", "--offline"]) == EXIT_OK
+    assert "relevance." not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("offline", [True, False])
+def test_check_with_the_key_asks_typesafe_online_only(tmp_path, capsys, monkeypatch, api, offline):
+    online(monkeypatch, api)
+    monkeypatch.setattr(cli, "require_mode_ready", lambda c, p: None)
+    rc, found = run_check(tmp_path, capsys, f"YOUTRACK_TOKEN=a1\nGITLAB_TOKEN=g1\nTYPESAFE_API_KEY={KEY}\n" + HOOK,
+                          *(["--offline"] if offline else []))
+    assert rc == EXIT_OK
+    assert [(n, c["status"]) for n, c in found.items() if n.startswith("relevance.")] == (
+        [] if offline else [("relevance.auth", "ok"), ("relevance.model", "ok")])
+    assert len(api.requests) == (0 if offline else 1)

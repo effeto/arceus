@@ -224,7 +224,7 @@ def jev_client(settings: RelevanceConfig, token: str, http: HttpConfig, transpor
 
 
 def build_jev(cfg: Config, secrets: Secrets, transport=None) -> Jev:
-    assert secrets.relevance, "load_secrets requires relevance.token_env with relevance.provider: jev in live mode"
+    assert secrets.relevance, "built only with relevance.token_env's key: without it nothing asks the classifier"
     agents = tuple(dict.fromkeys((cfg.tracker.bot_user, cfg.code_host.bot_user)))
     return Jev(cfg.relevance, agents, jev_client(cfg.relevance, secrets.relevance, cfg.http, transport))
 

@@ -23,7 +23,10 @@ agent.
   follows (the messages before it with the runner's own marked, what the agent last said there, the line of code a
   note is on). A provider puts that into its model's terms; nothing here knows a provider's API (`jev`, TypeSafe's
   hosted classifier: jev.py).
-- With `relevance.provider: off` (the default) nothing is asked, and where a comment is written alone decides.
+- With `relevance.provider: off` (the default) nothing is asked, and where a comment is written alone decides. The
+  same holds while the classifier is switched on without its key (`relevance.token_env` not in secrets.env): the
+  runner starts all the same, as a classifier it cannot ask is one that does not answer, and a runner that does not
+  start follows no task at all. Its health check warns while that lasts, and `arceus-runner check` fails.
 - The runner asks through `Addressing`, only about comments written since the classifier was switched on, so
   switching it on never wakes the agent on old discussion. What it decided is kept with the comment, so it is not
   asked again: a sure "not for it" is recorded, marked `unaddressed`; a note or a ticket comment it let through is a
@@ -49,7 +52,7 @@ from datetime import datetime
 from typing import Literal
 
 from arceus_runner.checks import Check
-from arceus_runner.config import RelevanceConfig, SlackNotify
+from arceus_runner.config import Config, RelevanceConfig, SlackNotify
 from arceus_runner.db import Task
 from arceus_runner.integrations import Comment
 from arceus_runner.review_text import _TRACKER_MARK
@@ -200,6 +203,13 @@ class Relevance:
         return Decision(None, p, model)
 
 
+def missing_key(cfg: Config) -> str:
+    """What health and `arceus-runner check` say while the classifier is switched on without its key: the variable's
+    name and where it is looked for, never a value."""
+    return (f"{cfg.relevance.token_env} is not set in {cfg.paths.secrets}: comments are read as with the classifier "
+            "off; put the key there and restart the runner")
+
+
 def said(d: Decision) -> str:
     """The decision in one word, as events.jsonl has it: for, not, unsure or unavailable."""
     if d.unavailable:
@@ -210,10 +220,10 @@ def said(d: Decision) -> str:
 class Addressing:
     """The classifier as the runner asks it about the comments it reads (Delivery's, like its Gate).
 
-    `relevance` None: the classifier is off, nothing is asked. `since`: when it was switched on; comments written
-    before then are not asked about. It is the moment the runner first started with it on, kept in runner_state
-    across restarts; a start with it off forgets it, so switching it on again later never reads what was written
-    while it was off.
+    `relevance` None: the classifier is off, or switched on without its key (loop.run makes none then), and nothing
+    is asked. `since`: when it was switched on; comments written before then are not asked about. It is the moment
+    the runner first started with it on, kept in runner_state across restarts; a start with it off or without its key
+    forgets it, so switching it on again later never reads what was written while it was off.
     """
 
     def __init__(self, delivery, relevance: Relevance | None):
@@ -231,6 +241,9 @@ class Addressing:
         self._ok: Check | None = None  # its last answer
         # Since its last answer: when a call first got none and why, and when the latest call got none.
         self._silent: tuple[datetime, str, datetime] | None = None
+        # Why it is off though switched on, for health: its key is not there.
+        self.keyless = missing_key(delivery.cfg) if relevance is None and delivery.cfg.relevance.provider == "jev" \
+            else ""
         self.since = self._since(delivery.store, delivery.now)
 
     def _since(self, store, now: Callable[[], datetime]) -> datetime | None:
@@ -313,8 +326,11 @@ class Addressing:
         """warn once its calls have gone without an answer for longer than `silent_after`, from the first of them to
         the latest, and until it answers again: one call without an answer is no news, nor is a quiet spell with
         nothing to ask it. The words stay the same while it lasts (when it began and why), so the check is not
-        written anew on every tick. ok while it answers; nothing before it first answered or warned. Never fail:
-        without it the runner reads comments as with it off, and new tasks do not wait for it."""
+        written anew on every tick. ok while it answers; nothing before it first answered or warned. Switched on
+        without its key, warn from the first poll on, naming the variable. Never fail: without it the runner reads
+        comments as with it off, and new tasks do not wait for it."""
+        if self.keyless:
+            return Check(HEALTH, "warn", self.keyless)
         if self._silent:
             began, why, latest = self._silent
             if latest - began > self.silent_after:

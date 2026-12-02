@@ -41,6 +41,25 @@ def test_with_the_classifier_off_a_note_without_the_mention_wakes_nothing(w, fak
     assert not w.events_named("review_relevance", "review_signal") and HEALTH not in w.runner.health
 
 
+def test_switched_on_without_its_key_a_note_wakes_the_agent_only_with_the_mention_as_with_it_off(tmp_path, secrets,
+                                                                                                 fake):
+    """loop.run makes no classifier without the key: a note without the mention is never read, and health warns."""
+    with World(tmp_path, secrets, settings={"relevance": {"provider": "jev"}}) as w:
+        published(w)
+        say(w, "This should be a constant", path="app/login.py", line=12)
+        w.tick()
+        later(w)
+        later(w)
+        assert sends(w) == [] and w.store.signals_of_kind("ACME-1", "review") == []
+        say(w, f"{BOT} Please rename this function")
+        w.tick()
+        later(w)
+        [send] = sends(w)
+        assert "Please rename this function" in send["argv"][-1]
+        assert fake.calls == [] and not w.events_named("review_relevance")
+        assert w.runner.health[HEALTH] == "warn" and w.runner.can_take()
+
+
 # -- what the classifier says -----------------------------------------------------------------------------------------
 
 def test_a_note_the_classifier_takes_for_the_agents_goes_to_it_once_with_the_bots_eyes(w, fake):

@@ -236,11 +236,12 @@ def test_with_triage_on_the_register_is_built_and_its_page_served_only_while_the
     assert len(served) == 1  # only the run with the console off: with it on, its section shows the reports
 
 
-@pytest.mark.parametrize("mode, provider, built", [("live", "jev", True), ("observe", "jev", False),
-                                                    ("live", "off", False)])
-def test_jev_is_built_for_live_work_only_and_closed_on_exit(cfg, secrets, monkeypatch, tmp_path, mode, provider,
-                                                            built):
-    """Only live work reads people's comments for the agent; observe mode reads none, so it gets no classifier."""
+@pytest.mark.parametrize("mode, provider, keyed, built", [("live", "jev", True, True), ("observe", "jev", True, False),
+                                                           ("live", "off", True, False), ("live", "jev", False, False)])
+def test_jev_is_built_for_live_work_with_its_key_only_and_closed_on_exit(cfg, secrets, monkeypatch, tmp_path, mode,
+                                                                         provider, keyed, built):
+    """Only live work reads people's comments for the agent; observe mode reads none, so it gets no classifier.
+    Without its key the runner starts all the same, with no classifier: comments are read as with it off."""
     import dataclasses
 
     from arceus_runner.relevance import Relevance
@@ -272,7 +273,7 @@ def test_jev_is_built_for_live_work_only_and_closed_on_exit(cfg, secrets, monkey
         "mode": mode, "relevance": cfg.relevance.model_copy(update={"provider": provider}),
         "cleanup": cfg.cleanup.model_copy(update={"enabled": False}),
         "paths": cfg.paths.model_copy(update={"bulava_env": tmp_path / "bulava.env"})})
-    assert loop.run(on, dataclasses.replace(secrets, relevance=api.key), once=True) == 0
+    assert loop.run(on, dataclasses.replace(secrets, relevance=api.key if keyed else None), once=True) == 0
     if built:
         [jev] = jevs
         assert isinstance(given["relevance"], Relevance) and given["relevance"].classify is jev

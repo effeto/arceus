@@ -1143,7 +1143,7 @@ class Secrets:
     approver: str | None = None  # code_host.approver's token
     slack_webhook: str | None = None  # slack.webhook_env's URL: a secret as a whole and by its last part
     register: str | None = None  # secops.register.token_env's, for an advisory register that names one
-    relevance: str | None = None  # relevance.token_env's, with relevance.provider: jev in live mode
+    relevance: str | None = None  # relevance.token_env's, with relevance.provider: jev in live mode, if it is set
 
     def values(self) -> list[str]:
         hook = [self.slack_webhook, self.slack_webhook.rstrip("/").rsplit("/", 1)[-1]] if self.slack_webhook else []
@@ -1181,8 +1181,9 @@ def load_secrets(cfg: Config, environ: dict[str, str] | None = None) -> Secrets:
         wanted["code_host.approver"] = cfg.code_host.approver.token_env
     if cfg.secops.enabled and cfg.secops.register_section.token_env:
         wanted["secops.register"] = cfg.secops.register_section.token_env
-    if cfg.relevance.provider == "jev" and cfg.mode == "live":  # only live work asks it (loop.run)
-        wanted["relevance"] = cfg.relevance.token_env
+    # Read when live work asks the classifier (loop.run), never required: without it the runner reads comments as
+    # with the classifier off, and its health and `check` say why.
+    relevance = get(cfg.relevance.token_env) if cfg.relevance.provider == "jev" and cfg.mode == "live" else None
     found = {k: get(v) for k, v in wanted.items()}
     for k, v in wanted.items():
         if not found[k]:
@@ -1200,4 +1201,4 @@ def load_secrets(cfg: Config, environ: dict[str, str] | None = None) -> Secrets:
         raise ConfigError(problems)
     return Secrets(tracker=found["tracker"], code_host=found["code_host"], slack=found.get("slack"),
                    approver=found.get("code_host.approver"), slack_webhook=webhook,
-                   register=found.get("secops.register"), relevance=found.get("relevance"))
+                   register=found.get("secops.register"), relevance=relevance)

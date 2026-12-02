@@ -227,8 +227,10 @@ since the runner started and needs a restart to apply.
 
 Operators see all of it read-only. Nobody else opens it. Secrets are not in `config.yaml` (only the names of the
 variables in `secrets.env`), and the console never reads `secrets.env`: a setting that needs a secret is checked and
-saved whether the secret is there or not, and the runner then does not start until it is. The secret goes in first:
-TypeSafe's key before `relevance.provider: jev`, for instance ([task-lifecycle.md](task-lifecycle.md#comments-meant-for-the-agent)).
+saved whether the secret is there or not, and the runner then does not start until it is, so the secret goes in first.
+TypeSafe's key goes in before `relevance.provider: jev` too, though without it the runner starts all the same: it
+reads comments as with the classifier off, and its health warns on the home page until the key is there and the
+runner restarted ([task-lifecycle.md](task-lifecycle.md#comments-meant-for-the-agent)).
 
 ## Assistant
 

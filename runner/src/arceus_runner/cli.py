@@ -28,6 +28,7 @@ from arceus_runner.loop import IntegrationChanged, LiveModeUnavailable, make_cle
 from arceus_runner.notify import test_message
 from arceus_runner.outbox import webhook_state
 from arceus_runner.qa import scenario_name
+from arceus_runner.relevance import missing_key
 from arceus_runner.workspace_run import folder_problem, read_instructions, report_address
 from arceus_runner.slack import Webhook
 
@@ -73,6 +74,7 @@ def cmd_check(args) -> int:
     checks.append(architect_check(cfg))
     checks.append(project_notes_check(cfg))
     checks += secops.check(cfg)
+    checks += relevance_check(cfg, secrets)
     if not args.offline:
         checks += run_online_checks(cfg, secrets, optional=True)
     return EXIT_OK if _print_checks(checks, args.json) else EXIT_CHECK_FAILED
@@ -170,6 +172,15 @@ def project_notes_check(cfg: Config) -> Check:
     if not notes:
         return Check("config.project_notes", "ok", f"{path} is empty (comments only): the agent gets no notes")
     return Check("config.project_notes", "ok", f"{path}: {len(notes.encode())} of {PROJECT_NOTES_LIMIT} bytes")
+
+
+def relevance_check(cfg: Config, secrets: Secrets) -> list[Check]:
+    """The relevance classifier's key, when live work asks the classifier: without it the runner starts all the same
+    and reads comments as with the classifier off (loop.run), so this fails where the runner only warns. Nothing
+    when the key is there: whether TypeSafe takes it is asked online (jev.check_jev)."""
+    if cfg.relevance.provider != "jev" or cfg.mode != "live" or secrets.relevance:
+        return []
+    return [Check("relevance.token_env", "fail", missing_key(cfg))]
 
 
 def cmd_doctor(args) -> int:

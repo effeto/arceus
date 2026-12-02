@@ -85,6 +85,48 @@ def test_with_the_classifier_off_every_comment_starts_a_round_as_before_and_gets
     assert [e["kind"] for e in w.events_named("review_signal")] == ["ticket", "ticket"]
 
 
+# -- switched on without its key --------------------------------------------------------------------------------------
+
+def keyless(w: World) -> str:
+    return (f"TYPESAFE_API_KEY is not set in {w.cfg.paths.secrets}: comments are read as with the classifier off; "
+            "put the key there and restart the runner")
+
+
+def test_switched_on_without_its_key_comments_go_as_with_it_off_and_health_warns_without_keeping_new_tasks_out(
+        tmp_path, secrets, fake):
+    """loop.run makes no classifier without the key: the runner works as with it off and warns from its first poll,
+    naming the variable, in health as the console shows it too. The key put in and the runner restarted, the
+    classifier reads only what is written from then on."""
+    with World(tmp_path, secrets, settings={"relevance": {"provider": "jev"}}) as w:
+        published(w)
+        assert w.runner.health_detail[HEALTH] == ("warn", keyless(w))
+        assert w.store.state("health")[0][HEALTH]["status"] == "warn" and w.runner.can_take()
+        cid = say(w, "Ann, it is done, have a look")
+        w.tick()
+        later(w)
+        later(w)
+        [send] = sends(w)
+        assert "Ann, it is done" in send["argv"][-1] and eyes(w, cid) == [] and reaction_posts(w) == []
+        assert fake.calls == [] and not w.events_named("review_relevance") and w.store.state(SINCE) is None
+        assert [e["status_to"] for e in w.events_named("health_changed") if e["check"] == HEALTH] == ["warn"]
+        assert w.runner.can_take()
+        fix_and_settle(w)
+        say(w, "Written while the key was missing")
+        w.now += timedelta(minutes=1)
+        switch(w, fake)                                                   # the key put in, the runner restarted
+        assert w.store.state(SINCE)[0] == w.now.isoformat()
+        later(w)
+        later(w)
+        assert fake.calls == [] and HEALTH not in w.runner.health        # never asked yet: nothing to say
+        assert "Written while the key was missing" in sends(w)[1]["argv"][-1]
+        fix_and_settle(w, "second.txt")
+        cid = say(w, "Written with the key")
+        later(w)
+        assert fake.texts() == ["Written with the key"] and eyes(w, cid) == [w.yt.login]
+        later(w)
+        assert w.runner.health[HEALTH] == "ok" and "Written with the key" in sends(w)[2]["argv"][-1]
+
+
 # -- what the classifier says -----------------------------------------------------------------------------------------
 
 def test_a_comment_the_classifier_takes_for_the_agents_starts_a_round_once_with_the_bots_eyes(w, fake):
