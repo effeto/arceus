@@ -2293,7 +2293,28 @@ def test_a_reply_without_the_mention_in_a_thread_that_had_one_comes_along_with_a
     assert len(sends(w)) == 2
     text = sends(w)[1]["argv"][-1]
     assert "## Open discussions on the merge requests" in text
-    assert "keep the old name as an alias" in text and "Please rename this function" in text
+    assert "- j.doe: I'd rather keep the old name as an alias" in text
+    assert "- ALREADY ASKED OF YOU: reviewer: @acme-agent-bot Please rename this function" in text
+
+
+def test_a_mention_written_while_the_agent_waits_for_an_answer_comes_along_with_the_answer(w):
+    """The MRs are not read while the task waits for an answer: a mention written then is no signal yet, and an
+    answer that points to it brings its thread."""
+    published(w)
+    d = w.gl.note(1, "reviewer", "@acme-agent-bot Please rename this function", path="app/login.py", line=12)
+    w.tick()
+    later(w)
+    w.set_engine(lambda s: s["tasks"]["ACME-1"].update(
+        state="needs_input", attempt_live=False, question={"id": "q-9", "text": "Which name?", "options": []}))
+    w.tick()
+    w.gl.note(1, "reviewer", "@acme-agent-bot We agreed on login_user, see Ann's note", discussion=d)
+    w.yt.comment("2-1", "j.doe", "Do as agreed in the MR thread")
+    w.tick()
+    answer = sends(w)[1]
+    assert "--answers" in answer["argv"]
+    text = answer["argv"][-1]
+    assert "Do as agreed in the MR thread" in text and "We agreed on login_user" in text
+    assert "- ALREADY ASKED OF YOU: reviewer: @acme-agent-bot Please rename this function" in text
 
 
 def test_an_answer_to_the_agents_question_brings_the_open_mr_discussions(w):

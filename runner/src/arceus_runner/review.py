@@ -721,8 +721,9 @@ class ReviewLoop:
         return out, writers
 
     def _render_thread(self, label: str, repo: str, thread: list[Note], new: set[str],
-                       limit: int = THREAD_CHARS) -> str:
-        """`new`: the ids of the notes that ask something of the agent in this round."""
+                       limit: int = THREAD_CHARS, had: set[str] = frozenset()) -> str:
+        """`new`: the ids of the notes that ask something of the agent in this round. `had`: the ids of the notes
+        already asked of it on their own, shown as context (open_threads)."""
         bot = self.cfg.code_host.bot_user
         first = thread[0]
         where = f" · {first.path}:{first.line}" if first.path else ""
@@ -734,7 +735,7 @@ class ReviewLoop:
             most = min(NOTE_CHARS, max(500, limit - 300))
             if len(body) > most:
                 body = body[:most].rstrip() + " …"
-            mark = "NEW, to you: " if str(n.id) in new else ""
+            mark = "NEW, to you: " if str(n.id) in new else "ALREADY ASKED OF YOU: " if str(n.id) in had else ""
             lines.append(f"- {mark}{who}: " + body.replace("\n", "\n  "))
         return "\n".join([f"### {label} · {repo}{where}{version}", first.url, *_fit(lines, limit)])
 
@@ -771,11 +772,14 @@ class ReviewLoop:
 
     def open_threads(self, task: Task, skip: set[tuple[str, str]] = frozenset()) -> tuple[str, list[str]]:
         """The threads people left open on the task's MRs with a note the agent does not have, as a section of a
-        follow-up, and whose words are in it. The agent has a note when it mentions the bot or went to the agent on
-        the relevance classifier's word: it has it, or has it coming, already. A thread whose every note by people is
-        such is left out; one with a note the agent does not have (none addressed to it, a reply people wrote to each
-        other after one that was, a note the classifier was sure is not for the agent or has not answered on yet)
-        comes along whole, so the reply is read with what it answers.
+        follow-up, and whose words are in it. The agent has a note once it is a signal that was not ruled out: one
+        that mentions the bot, or went to the agent on the relevance classifier's word, as the code review read it.
+        It has it, or has it coming, already. A mention the code review has not read yet (the task waited for an
+        answer meanwhile, and its MRs were not read) is not had. A thread whose every note by people is had is left
+        out; one with a note the agent does not have (none addressed to it, a reply people wrote to each other after
+        one that was, a note the classifier was sure is not for the agent or has not answered on yet) comes along
+        whole, so the reply is read with what it answers, the notes it has marked as already asked of it: context,
+        not a second request.
 
         They wake nothing on their own: people talk to each other there. But a comment on the ticket that sends the
         agent to them ("discussions have been added to the MR") can only be followed when they come along,
@@ -788,7 +792,7 @@ class ReviewLoop:
         """
         bot = self.cfg.code_host.bot_user
         taken = {s.id for s in self.store.signals_of_kind(task.task_id, "review") if s.batch_id != UNADDRESSED}
-        blocks: list[tuple[str, list[Note]]] = []
+        blocks: list[tuple[str, list[Note], set[str]]] = []
         urls = []
         for mr in self.store.task_mrs(task.task_id):
             try:
@@ -806,22 +810,24 @@ class ReviewLoop:
                 if (mr.repo, did) in skip or all(n.resolved for n in thread):
                     continue
                 people = [n for n in thread if n.author != bot and not self._approvers(n)]
-                # The agent has a person's note when it mentions the bot or went to it on the classifier's word.
-                if any(not self.host.mentions_bot(n.body) and _note_signal(mr, n.id) not in taken for n in people):
-                    blocks.append((mr.repo, thread))
+                had = {str(n.id) for n in people if _note_signal(mr, n.id) in taken}
+                if len(had) < len(people):
+                    blocks.append((mr.repo, thread, had))
         if not blocks:
             return "", []
         lines = ["", f"## {OPEN_THREADS_TITLE}", "",
-                 "People left these threads open on the merge requests of this task. They were not addressed to "
-                 "you, so on their own they ask nothing of you. A comment on the ticket may send you to them (for "
+                 "People left these threads open on the merge requests of this task, with notes that were not "
+                 "addressed to you, so on their own they ask nothing of you. A comment on the ticket may send you to them (for "
                  "example \"see the discussions on the MR\"): then they are what you are asked to do, as if each "
-                 "had been written to you. You cannot read the merge requests yourself; this is their text now. "
+                 "had been written to you. A note marked ALREADY ASKED OF YOU came to you, or comes, as a request of its "
+                 "own: here it is context for what people wrote after it, not a second request. You cannot read "
+                 "the merge requests yourself; this is their text now. "
                  "Say in your result, for each thread you acted on, its file and line and what you did, or why you "
                  "left it as it is.", ""]
         room = max(MIN_OPEN_THREAD_CHARS, min(THREAD_CHARS, OPEN_THREADS_CHARS // len(blocks)))
         used, writers = 0, []
-        for i, (repo, thread) in enumerate(blocks, 1):
-            block = self._render_thread(f"D{i}", repo, thread, set(), limit=room)
+        for i, (repo, thread, had) in enumerate(blocks, 1):
+            block = self._render_thread(f"D{i}", repo, thread, set(), limit=room, had=had)
             if used + len(block) > OPEN_THREADS_CHARS:
                 lines.append(f"- … {len(blocks) - i + 1} more open threads left out for length, on "
                              + ", ".join(urls) + ". Ask on the ticket for the ones you need.")

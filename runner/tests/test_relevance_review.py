@@ -435,7 +435,8 @@ def test_a_reply_people_wrote_to_each_other_after_a_note_taken_comes_along_with_
     assert len(sends(w)) == 2
     text = sends(w)[1]["argv"][-1]
     assert "Do it as agreed on the MR" in text and "## Open discussions on the merge requests" in text
-    assert "Move 2048 into the constants" in text and "Oleh, maybe the config rather than a constant?" in text
+    assert "- ALREADY ASKED OF YOU: reviewer: Move 2048 into the constants" in text
+    assert "- reviewer: Oleh, maybe the config rather than a constant?" in text
     assert decisions(w) == ["for", "not", "for"]
 
 
