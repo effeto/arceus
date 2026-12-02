@@ -10,6 +10,7 @@ without $top); the activity stream is paged with its cursor.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from urllib.parse import quote, urlsplit
@@ -46,6 +47,12 @@ def last_tag_setter(activities: Iterable[dict], tag: str) -> TagEvent | None:
             last = TagEvent(activity_id=a["id"], author=(a.get("author") or {}).get("login") or "",
                             timestamp=int(a.get("timestamp") or 0))
     return last
+
+
+def mentions(bot: str) -> re.Pattern:
+    """`@login` as YouTrack writes a mention, in any case: not part of an e-mail address or of a longer login, which
+    may go on with a dot (`@agent.smith` is not `@agent`)."""
+    return re.compile(rf"(?<![\w.@-])@{re.escape(bot)}(?![\w-]|\.\w)", re.IGNORECASE)
 
 
 def query_value(v: str) -> str:
@@ -308,6 +315,7 @@ class YouTrackTracker:
         self.cfg = cfg
         self.client = client
         self.api = YouTrackWriter(client)
+        self._mention = mentions(cfg.bot_user)
 
     def identity(self) -> str:
         return f"youtrack {self.cfg.url} project {self.cfg.project}"
@@ -406,6 +414,9 @@ class YouTrackTracker:
 
     def mention(self, user: str) -> str:
         return f"@{user}"
+
+    def mentions_bot(self, text: str) -> bool:
+        return bool(self._mention.search(text))
 
     def user_exists(self, login: str) -> bool:
         return self.api.user_exists(login)

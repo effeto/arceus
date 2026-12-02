@@ -705,7 +705,7 @@ def test_check_asks_the_register_about_the_code_hosts_scope_and_run_does_not_ask
     secrets = Secrets(tracker="t", code_host="h", slack=None, register=TOKEN)
     [config] = secops.check(cfg)  # --offline: the config alone
     assert config.status == "ok" and f"register {MEMORY}; verdicts sent to the register" in config.detail
-    asked = [c for c in run_online_checks(cfg, secrets, register=True) if c.name == "memregister"]
+    asked = [c for c in run_online_checks(cfg, secrets, optional=True) if c.name == "memregister"]
     assert asked == [Check("memregister", "ok", "covers acme, takes verdicts")]  # acme: the memory host's scope
     assert "memregister" not in [c.name for c in run_online_checks(cfg, secrets)]  # what `run` checks first
     register = build_register(cfg, secrets)

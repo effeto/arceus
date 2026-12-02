@@ -62,6 +62,26 @@ class FactoryPolicy:
         merged = states.get("merged", "Testing") if "merged" in states else "Testing"
         who = ", ".join(self.allowed_users) or "nobody (the list is empty)"
         gl_bot = str(host.get("bot_user") or "")
+        # relevance.provider: jev, a classifier tells which comments are meant for the agent (the runner's
+        # relevance.py); YAML reads the default `off` as false.
+        sorting = (self.raw.get("relevance") or {}).get("provider") == "jev"
+        yt_bot = f" @{self.bot_user}" if self.bot_user else ""
+        answer_rule = (
+            "answer is the first comment in the ticket after the question, from a person on the list above, that is "
+            "meant for the agent: a classifier leaves out what it is sure people say to each other (\"Ann, can you "
+            f"answer this?\"), a comment that mentions the bot{yt_bot} always counts, and the bot puts 👀 on the "
+            "answer it took." if sorting else
+            "answer is any comment in the ticket from a person on the list above, after the question.")
+        mr_rule = (
+            "- Review in GitLab: the agent reads every comment in its MRs, without the mention too; a classifier "
+            "leaves out only those it is sure are not for the agent (people talking to each other, approvals, thanks, "
+            "other bots' messages). A comment that mentions the factory's bot"
+            + (f" — @{gl_bot} —" if gl_bot else "") + " always reaches the agent: mention it when a remark must not "
+            "be missed. The bot puts 👀 on every comment the agent took." if sorting else
+            "- Review in GitLab: a comment in an MR that the agent should act on must be addressed to the factory's "
+            "bot" + (f" — @{gl_bot}" if gl_bot else "") + " — in every thread where changes are expected (in the "
+            "remark itself or as a reply in the thread). The agent does not pick up comments without the mention on "
+            "its own: people talk to each other there.")
         group = f"{str(host.get('url') or '').rstrip('/')}/{host.get('group')}" if host.get("group") else ""
         lines = [
             "The factory is AI development agents: they take the tickets of project " + str(t.get("project") or "") +
@@ -86,16 +106,14 @@ class FactoryPolicy:
             f"- Once taken: the ticket is in \"{progress}\", the assignee is the bot, and its first comment has a "
             "\"Progress\" section: what is being done now, the steps, links to the MRs. It updates itself.",
             f"- The agent asks: tag \"{needs}\" and a question as a comment mentioning whoever put the tag on. The "
-            "answer is any comment in the ticket from a person on the list above, after the question. Without an "
-            "answer it sends a reminder, then the attempt ends as failed.",
+            + answer_rule + " Without an answer it sends a reminder, then the attempt ends as failed.",
             f"- Done: MRs are opened only where the agent changed something; the links are in the ticket, state "
             f"\"{review}\".",
-            "- Review in GitLab: a comment in an MR that the agent should act on must be addressed to the factory's bot"
-            + (f" — @{gl_bot}" if gl_bot else "") + " — in every thread where changes are expected (in the remark "
-            "itself or as a reply in the thread). The agent does not pick up comments without the mention on its own: "
-            "people talk to each other there. Publish right away (Add comment now) or finish the review with the "
+            mr_rule + " Publish right away (Add comment now) or finish the review with the "
             "Submit review button: the factory does not see review drafts. Another way is a comment in the ticket from "
-            "a person on the list: then the agent gets it together with all unresolved MR threads (you can write "
+            "a person on the list"
+            + (" (here too the classifier leaves out what people say to each other)" if sorting else "")
+            + ": then the agent gets it together with all unresolved MR threads (you can write "
             "\"see the comments in the MR\"). The agent collects remarks until nobody has written anything for "
             f"{sched.get('review_debounce') or '5 minutes'}, takes them together, replies in each thread and commits "
             "to the same branch.",

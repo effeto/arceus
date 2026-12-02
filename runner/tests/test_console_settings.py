@@ -498,7 +498,8 @@ def test_settings_that_decide_what_runs_or_where_tokens_go_are_shown_and_never_c
     assert "set on the server" in page
     for section, values in (("qa", {"qa.reports": "/srv/qa-runs"}), ("paths", {"paths.bulava_env": "/tmp/evil.env"}),
                             ("code_host", {"code_host.url": "https://evil.example.com"}),
-                            ("bulava", {"bulava.mcp_config": "/tmp/mcp.json"})):
+                            ("bulava", {"bulava.mcp_config": "/tmp/mcp.json"}),
+                            ("relevance", {"relevance.token_env": "GITLAB_TOKEN"})):
         r = change(admin, section, **values)
         assert "Nothing changed" in r.text, section
     assert w.config.read_text() == before

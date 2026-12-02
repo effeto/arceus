@@ -75,22 +75,31 @@ def check_slack(cfg: Config, slack: Slack) -> list[Check]:
     return out
 
 
-def run_online_checks(cfg: Config, secrets: Secrets, register: bool = False) -> list[Check]:
-    """The tracker, the code host and Slack; with `register` (`arceus-runner check` only, never before `run`: an
-    optional service that is down keeps no ticket waiting), the advisory register too."""
+def run_online_checks(cfg: Config, secrets: Secrets, optional: bool = False) -> list[Check]:
+    """The tracker, the code host and Slack; with `optional` (`arceus-runner check` only, never before `run`: an
+    optional service that is down keeps no ticket waiting), the advisory register and, in live mode, the relevance
+    classifier too, when its key is there (its absence is a local check: cli.relevance_check)."""
     results: list[Check] = []
     tracker = build_tracker(cfg, secrets)
     host = build_code_host(cfg, secrets)
     try:
         results += _guard(tracker.name, lambda: check_tracker(cfg, tracker))
         results += _guard(host.name, lambda: host.check(cfg.health.token_expiry_warn_days))
-        if register and cfg.secops.enabled:
+        if optional and cfg.secops.enabled:
             from arceus_runner.secops import check_register  # it imports this module
             advisories = build_register(cfg, secrets)
             try:
                 results += check_register(cfg, advisories, host.scope)
             finally:
                 advisories.close()
+        # Observe reads no key, as nothing asks the classifier there; without one there is nothing to ask with.
+        if optional and cfg.relevance.provider == "jev" and cfg.mode == "live" and secrets.relevance:
+            from arceus_runner.jev import build_jev, check_jev  # it imports this module
+            jev = build_jev(cfg, secrets)
+            try:
+                results += check_jev(cfg, jev)
+            finally:
+                jev.close()
         if cfg.tracker.platforms:
             results += _guard(host.name, lambda: check_platforms(cfg, host))
         if cfg.slack and cfg.slack.alerts_channel:

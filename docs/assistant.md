@@ -124,8 +124,9 @@ browser ─https─▶ console nginx ─ /assistant/ ─▶ auth_request /_conso
 - **Persona and the factory in the prompt:** `assistant/assistant/prompt.md` is shared; who she or he is comes from
   `assistant.persona_file` (the project's own, in `assistant.home`) and `assistant.gender` picks the prompt's
   `{herself|himself}` forms. Its "Factory" section is the runner's own config in words (`FactoryPolicy.guide`, read from the
-  same `config.yaml`): how to queue a ticket and who may, research, questions, MR review and the GitLab bot to mention,
-  `/continue`, platform tags. `assistant.knowledge_file`, when set, is appended as what is known about the project.
+  same `config.yaml`): how to queue a ticket and who may, research, questions, MR review and the GitLab bot to mention
+  (or, with `relevance.provider: jev`, that a note is read without it), `/continue`, platform tags.
+  `assistant.knowledge_file`, when set, is appended as what is known about the project.
 
 ## Settings
 

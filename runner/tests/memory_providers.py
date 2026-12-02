@@ -192,6 +192,9 @@ class MemoryTracker:
     def mention(self, user: str) -> str:
         return f"[~{user}]"
 
+    def mentions_bot(self, text: str) -> bool:
+        return f"[~{self.cfg.bot_user}]" in text
+
     def user_exists(self, login: str) -> bool:
         return login in self.users
 

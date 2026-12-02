@@ -13,7 +13,7 @@ from arceus_runner.events import EventLog
 from arceus_runner.http import AUTH_RETRY_SECONDS
 
 from .conftest import FakeClock, providers, read_events
-from .fakes import FakeGitLab, FakeYouTrack
+from .fakes import FakeGitLab, FakeJev, FakeYouTrack
 from .harness import FakeDocker
 
 # A Tuesday at 10:00 in Kyiv: working hours, so the poll interval is 2 minutes.
@@ -234,6 +234,54 @@ def test_with_triage_on_the_register_is_built_and_its_page_served_only_while_the
     assert built == [False, True]  # verdicts are sent whether the console is on or not
     served = [e for e in read_events(cfg.paths.events) if e["event"] == "secops_reports_served"]
     assert len(served) == 1  # only the run with the console off: with it on, its section shows the reports
+
+
+@pytest.mark.parametrize("mode, provider, keyed, built", [("live", "jev", True, True), ("observe", "jev", True, False),
+                                                           ("live", "off", True, False), ("live", "jev", False, False)])
+def test_jev_is_built_for_live_work_with_its_key_only_and_closed_on_exit(cfg, secrets, monkeypatch, tmp_path, mode,
+                                                                         provider, keyed, built):
+    """Only live work reads people's comments for the agent; observe mode reads none, so it gets no classifier.
+    Without its key the runner starts all the same, with no classifier: comments are read as with it off."""
+    import dataclasses
+
+    from arceus_runner.relevance import Relevance
+    fake_yt, fake_gl, api = FakeYouTrack(), FakeGitLab(), FakeJev()
+    real_yt, real_gl, real_jev = loop.build_tracker, loop.build_code_host, loop.build_jev
+    monkeypatch.setattr(loop, "build_tracker", lambda c, s: real_yt(c, s, transport=httpx.MockTransport(fake_yt)))
+    monkeypatch.setattr(loop, "build_code_host", lambda c, s: real_gl(c, s, transport=httpx.MockTransport(fake_gl)))
+    jevs: list = []
+    monkeypatch.setattr(loop, "build_jev", lambda c, s: jevs.append(real_jev(c, s, transport=httpx.MockTransport(
+        api))) or jevs[-1])
+    monkeypatch.setattr(loop, "require_mode_ready", lambda c, p: None)  # the engine is not what this is about
+    given: dict = {}
+
+    class Taken:
+        """The Runner, as run() hands it what it built."""
+        engine_held = None
+
+        def __init__(self, *args, **kwargs):
+            given.update(kwargs)
+
+        def tick(self) -> None:
+            given["open"] = [not j.client._client.is_closed for j in jevs]
+
+        def seconds_to_next(self) -> float:
+            return 0.0
+
+    monkeypatch.setattr(loop, "Runner", Taken)
+    on = cfg.model_copy(update={
+        "mode": mode, "relevance": cfg.relevance.model_copy(update={"provider": provider}),
+        "cleanup": cfg.cleanup.model_copy(update={"enabled": False}),
+        "paths": cfg.paths.model_copy(update={"bulava_env": tmp_path / "bulava.env"})})
+    assert loop.run(on, dataclasses.replace(secrets, relevance=api.key if keyed else None), once=True) == 0
+    if built:
+        [jev] = jevs
+        assert isinstance(given["relevance"], Relevance) and given["relevance"].classify is jev
+        assert given["relevance"].settings == on.relevance
+        assert given["open"] == [True] and jev.client._client.is_closed  # open while it runs, closed on exit
+    else:
+        assert jevs == [] and given["relevance"] is None
+    assert api.requests == []  # building it asks nothing
 
 
 def test_failed_start_releases_the_lock(cfg, secrets, monkeypatch):

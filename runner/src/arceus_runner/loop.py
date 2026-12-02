@@ -52,6 +52,8 @@ from arceus_runner.notify import Notifier
 from arceus_runner.progress import ProgressWatcher
 from arceus_runner.task_history import TaskHistory
 from arceus_runner.ticket_progress import TicketProgress
+from arceus_runner.jev import build_jev
+from arceus_runner.relevance import Relevance
 from arceus_runner.screening import ClaudeClassifier, Classify, classifier_env
 from arceus_runner.http import AuthError, BadRequest, NotFound, ServiceClient, ServiceError, TransientError
 from arceus_runner.integrations import (
@@ -128,6 +130,7 @@ class Runner:
         cleanup: Cleanup | None = None,
         notifier: Notifier | None = None,
         register: AdvisoryRegister | None = None,
+        relevance: Relevance | None = None,
     ):
         self.cfg = cfg
         self.notifier = notifier  # the project's Slack channel (notify.py), when config.yaml has a webhook
@@ -142,7 +145,8 @@ class Runner:
         self.delivery: Delivery | None = None
         if cfg.mode == "live":
             assert engine is not None and git is not None and classify is not None
-            self.delivery = Delivery(cfg, store, events, tracker, code_host, engine, git, classify, now=now)
+            self.delivery = Delivery(cfg, store, events, tracker, code_host, engine, git, classify, now=now,
+                                     relevance=relevance)
             self.review = ReviewLoop(self.delivery)
             self.delivery.review = self.review
             self.reviewer = ReviewAgent(self.delivery)
@@ -225,9 +229,10 @@ class Runner:
             self._doctor = engine_doctor(self.engine)
             self.next_due["doctor"] = self.mono() + DOCTOR_EVERY
         screening = self.delivery.gate.health() if self.delivery else None
+        relevance = self.delivery.addressing.health() if self.delivery else None
         sender = self.notifier.sender if self.notifier else None
         self._record_health(checks + getattr(self, "_doctor", []) + ([screening] if screening else [])
-                            + ([sender.check()] if sender else []))
+                            + ([relevance] if relevance else []) + ([sender.check()] if sender else []))
 
     def poll_code_host(self) -> None:
         # The code host as a health signal: reachable, token accepted, and (hourly) not about to expire.
@@ -329,6 +334,8 @@ class Runner:
         started = self.now()
         if self.engine:
             self.acknowledge_drain()  # first: whatever this pass would start, the engine holds from here on
+        if self.delivery:
+            self.delivery.addressing.new_tick()  # a classifier that did not answer last tick is asked again
         local_due = now >= self.next_due["local"]
         host_due = now >= self.next_due["code_host"]
         # The next time is set in `finally`: an unexpected error must not turn into a hot loop.
@@ -516,12 +523,18 @@ def run(cfg: Config, secrets: Secrets, once: bool = False, config_sha: str | Non
             if getattr(host, extra, None):
                 stack.callback(getattr(host, extra).close)
         bind_integrations(store, tracker, host)
-        engine = git = classify = None
+        engine = git = classify = relevance = None
         if cfg.mode == "live":
             engine = Engine(cfg, events=events)
             classify = ClaudeClassifier(classifier_env(engine.token_env()), cfg.security.model,
                                         cfg.security.timeout.total_seconds())
             git = Git(host.git_auth(), cfg.code_host.git_author.name, cfg.code_host.git_author.email)
+            if cfg.relevance.provider == "jev" and secrets.relevance:
+                # Whom people's comments are meant for: only live work reads them for the agent (relevance.py).
+                # Without its key there is none, and comments are read as with it off; health says why.
+                jev = build_jev(cfg, secrets)
+                stack.callback(jev.close)
+                relevance = Relevance(cfg.relevance, jev)
         metrics = None
         if cfg.metrics.enabled:
             metrics = Metrics()
@@ -562,7 +575,7 @@ def run(cfg: Config, secrets: Secrets, once: bool = False, config_sha: str | Non
             notifier.sender.start()
             stack.callback(notifier.sender.close)
         runner = Runner(cfg, store, events, tracker, host, engine=engine, git=git, metrics=metrics,
-                        classify=classify, cleanup=cleanup, notifier=notifier, register=register)
+                        classify=classify, cleanup=cleanup, notifier=notifier, register=register, relevance=relevance)
         if engine:
             engine.held = runner.engine_held
 
