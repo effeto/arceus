@@ -417,6 +417,47 @@ def test_a_thread_taken_on_the_classifiers_word_is_not_brought_again_as_an_open_
     assert "Also see the MR" in sends(w)[1]["argv"][-1] and "Please rename this function" not in sends(w)[1]["argv"][-1]
 
 
+def test_a_reply_people_wrote_to_each_other_after_a_note_taken_comes_along_with_its_thread(w, fake):
+    """The agent has the first note of the thread, not the reply after it: "do as agreed on the MR" brings the thread
+    whole."""
+    published(w)
+    d = say(w, "Move 2048 into the constants", path="app/login.py", line=12)
+    w.tick()
+    later(w)
+    fix_and_settle(w)
+    fake.rules.append(("Oleh, maybe", SURE_NOT))
+    say(w, "Oleh, maybe the config rather than a constant?", discussion=d)
+    w.tick()
+    fake.rules.append(("as agreed", SURE_FOR))
+    w.yt.comment("2-1", "j.doe", "Do it as agreed on the MR")
+    w.tick()
+    later(w)
+    assert len(sends(w)) == 2
+    text = sends(w)[1]["argv"][-1]
+    assert "Do it as agreed on the MR" in text and "## Open discussions on the merge requests" in text
+    assert "Move 2048 into the constants" in text and "Oleh, maybe the config rather than a constant?" in text
+    assert decisions(w) == ["for", "not", "for"]
+
+
+def test_a_reply_the_classifier_has_not_answered_on_comes_along_with_its_thread(w, fake):
+    """Jev out: the reply after a note taken is no signal yet, and a ticket comment that points to it still brings
+    it."""
+    published(w)
+    d = say(w, "Move 2048 into the constants", path="app/login.py", line=12)
+    w.tick()
+    later(w)
+    fix_and_settle(w)
+    fake.rules.append(("", RelevanceUnavailable("timed out after 10s")))
+    say(w, "And the same for 4096 below", discussion=d)
+    w.yt.comment("2-1", "j.doe", "See the latest in the MR thread")
+    w.tick()
+    later(w)
+    assert len(sends(w)) == 2
+    text = sends(w)[1]["argv"][-1]
+    assert "See the latest in the MR thread" in text and "And the same for 4096 below" in text
+    assert [s.id for s in w.store.signals_of_kind("ACME-1", "review") if "4096" in s.body] == []
+
+
 def test_a_thread_the_classifier_left_out_still_comes_along_with_a_ticket_comment(w, fake):
     fake.probability = SURE_NOT
     published(w)

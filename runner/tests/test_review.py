@@ -2280,6 +2280,22 @@ def test_a_thread_addressed_to_the_agent_is_not_shown_twice(w):
     assert "## Open discussions on the merge requests" not in send["argv"][-1]
 
 
+def test_a_reply_without_the_mention_in_a_thread_that_had_one_comes_along_with_a_ticket_comment(w):
+    published(w)
+    d = w.gl.note(1, "reviewer", "@acme-agent-bot Please rename this function", path="app/login.py", line=12)
+    w.tick()
+    later(w)
+    fix_and_settle(w)
+    w.gl.note(1, "j.doe", "I'd rather keep the old name as an alias", discussion=d)
+    w.yt.comment("2-1", "j.doe", "See what I wrote in the MR")
+    w.tick()
+    later(w)
+    assert len(sends(w)) == 2
+    text = sends(w)[1]["argv"][-1]
+    assert "## Open discussions on the merge requests" in text
+    assert "keep the old name as an alias" in text and "Please rename this function" in text
+
+
 def test_an_answer_to_the_agents_question_brings_the_open_mr_discussions(w):
     published(w)
     review_without_mention(w)

@@ -770,10 +770,12 @@ class ReviewLoop:
         return max(times, default=None)
 
     def open_threads(self, task: Task, skip: set[tuple[str, str]] = frozenset()) -> tuple[str, list[str]]:
-        """The threads people left open on the task's MRs that are not addressed to the agent, as a section of a
-        follow-up, and whose words are in it. A thread is addressed to the agent when a note in it mentions the bot
-        or went to the agent on the relevance classifier's word: the agent has it, or has it coming, already. One
-        the classifier was sure is not for the agent is not addressed to it, and comes along here.
+        """The threads people left open on the task's MRs with a note the agent does not have, as a section of a
+        follow-up, and whose words are in it. The agent has a note when it mentions the bot or went to the agent on
+        the relevance classifier's word: it has it, or has it coming, already. A thread whose every note by people is
+        such is left out; one with a note the agent does not have (none addressed to it, a reply people wrote to each
+        other after one that was, a note the classifier was sure is not for the agent or has not answered on yet)
+        comes along whole, so the reply is read with what it answers.
 
         They wake nothing on their own: people talk to each other there. But a comment on the ticket that sends the
         agent to them ("discussions have been added to the MR") can only be followed when they come along,
@@ -803,10 +805,9 @@ class ReviewLoop:
             for did, thread in threads.items():
                 if (mr.repo, did) in skip or all(n.resolved for n in thread):
                     continue
-                if any(n.author != bot and (self.host.mentions_bot(n.body) or _note_signal(mr, n.id) in taken)
-                       for n in thread):
-                    continue
-                if any(n.author != bot and not self._approvers(n) for n in thread):
+                people = [n for n in thread if n.author != bot and not self._approvers(n)]
+                # The agent has a person's note when it mentions the bot or went to it on the classifier's word.
+                if any(not self.host.mentions_bot(n.body) and _note_signal(mr, n.id) not in taken for n in people):
                     blocks.append((mr.repo, thread))
         if not blocks:
             return "", []
