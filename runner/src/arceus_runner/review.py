@@ -770,12 +770,20 @@ class ReviewLoop:
                 times.append(_ts(b.created_at))
         return max(times, default=None)
 
+    def _sent_notes(self, task: Task) -> set[str]:
+        """The signal ids of the task's MR notes the engine took as requests: each in a round it accepted. One still
+        waiting, in a round not sent, or dropped (stale, ruled out by the classifier) is not among them."""
+        signals = self.store.signals_of_kind(task.task_id, "review")
+        sent = {b for b in {s.batch_id for s in signals if s.batch_id}
+                if (batch := self.store.batch(b)) and batch.sent_at and batch.sent_at != "stale"}
+        return {s.id for s in signals if s.batch_id in sent}
+
     def open_threads(self, task: Task, skip: set[tuple[str, str]] = frozenset()) -> tuple[str, list[str]]:
         """The threads people left open on the task's MRs with a note the agent does not have, as a section of a
-        follow-up, and whose words are in it. The agent has a note once it is a signal that was not ruled out: one
-        that mentions the bot, or went to the agent on the relevance classifier's word, as the code review read it.
-        It has it, or has it coming, already. A mention the code review has not read yet (the task waited for an
-        answer meanwhile, and its MRs were not read) is not had. A thread whose every note by people is had is left
+        follow-up, and whose words are in it. The agent has a note once it went to it as a request, in a round the
+        engine accepted (_sent_notes): one that mentions the bot, or one the relevance classifier let through. A note
+        not read on the MR yet (the task waited for an answer meanwhile, and its MRs were not read), or read and still
+        waiting for its round (held back by the review budget, say), is not had. A thread whose every note by people is had is left
         out; one with a note the agent does not have (none addressed to it, a reply people wrote to each other after
         one that was, a note the classifier was sure is not for the agent or has not answered on yet) comes along
         whole, so the reply is read with what it answers, the notes it has marked as already asked of it: context,
@@ -791,7 +799,7 @@ class ReviewLoop:
         about; an MR the host no longer has is left out.
         """
         bot = self.cfg.code_host.bot_user
-        taken = {s.id for s in self.store.signals_of_kind(task.task_id, "review") if s.batch_id != UNADDRESSED}
+        taken = self._sent_notes(task)
         blocks: list[tuple[str, list[Note], set[str]]] = []
         urls = []
         for mr in self.store.task_mrs(task.task_id):
@@ -819,8 +827,8 @@ class ReviewLoop:
                  "People left these threads open on the merge requests of this task, with notes that were not "
                  "addressed to you, so on their own they ask nothing of you. A comment on the ticket may send you to them (for "
                  "example \"see the discussions on the MR\"): then they are what you are asked to do, as if each "
-                 "had been written to you. A note marked ALREADY ASKED OF YOU came to you, or comes, as a request of its "
-                 "own: here it is context for what people wrote after it, not a second request. You cannot read "
+                 "had been written to you. A note marked ALREADY ASKED OF YOU came to you as a request of its own in an "
+                 "earlier round: here it is context for what people wrote after it, not a second request. You cannot read "
                  "the merge requests yourself; this is their text now. "
                  "Say in your result, for each thread you acted on, its file and line and what you did, or why you "
                  "left it as it is.", ""]

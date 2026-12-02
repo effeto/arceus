@@ -2353,6 +2353,29 @@ def test_a_continue_brings_the_open_mr_discussions(w):
     assert "asked you to continue this task" in text and "should be typed `User`" in text
 
 
+def test_a_continue_brings_a_note_the_review_budget_held_back_in_a_thread_the_agent_had(w):
+    """The note is a signal, but its round never went: the agent does not have it, and a /continue that points to
+    the MR brings its thread."""
+    object.__setattr__(w.cfg.limits, "max_review_rounds", 1)
+    published(w)
+    d = w.gl.note(1, "reviewer", "@acme-agent-bot Please rename this function", path="app/login.py", line=12)
+    w.tick()
+    later(w)
+    fix_and_settle(w)
+    w.gl.note(1, "reviewer", "@acme-agent-bot Keep the old name as an alias too", discussion=d)
+    w.tick()
+    later(w)
+    task = w.store.task("ACME-1")
+    assert len(sends(w)) == 1 and task.state == "failed" and "review rounds allowed" in task.reason
+    w.yt.clock = task.failed_at_ms + 1000
+    w.yt.comment("2-1", "j.doe", "/continue Do what the MR thread asks.")
+    w.tick()
+    w.tick()
+    text = sends(w)[-1]["argv"][-1]
+    assert "asked you to continue this task" in text and "Keep the old name as an alias too" in text
+    assert "- ALREADY ASKED OF YOU: reviewer: @acme-agent-bot Please rename this function" in text
+
+
 def asked_a_question(w: World) -> None:
     published(w)
     w.gl.note(1, "reviewer", "@acme-agent-bot Rename it")
