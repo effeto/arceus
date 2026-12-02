@@ -431,6 +431,21 @@ def test_a_thread_the_classifier_left_out_still_comes_along_with_a_ticket_commen
     assert "should be typed `User`" in send["argv"][-1] and "app/login.py:12" in send["argv"][-1]
 
 
+def test_a_note_the_classifier_left_out_shows_in_its_thread_when_a_later_note_there_goes_to_the_agent(w, fake):
+    """"Do what was suggested above" in the same thread: the thread goes whole, the note left out included."""
+    fake.rules.append(("Oleh", SURE_NOT))
+    published(w)
+    d = say(w, "Oleh, shall we move the button to the right?")
+    w.tick()
+    say(w, "Bot, do what was suggested above", discussion=d)
+    w.tick()
+    later(w)
+    [send] = sends(w)
+    assert "- reviewer: Oleh, shall we move the button to the right?\n- NEW, to you: reviewer: Bot, do what was " \
+           "suggested above" in send["argv"][-1]
+    assert decisions(w) == ["not", "for"]
+
+
 def test_the_thread_of_a_note_taken_on_the_classifiers_word_gets_one_reply_after_the_fix(w, fake):
     published(w)
     d = say(w, "Please rename this function", path="app/login.py", line=12)

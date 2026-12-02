@@ -4,19 +4,23 @@ only files goes without asking, and a classifier that gives no answer leaves the
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 import pytest
 
 from arceus_runner.config import Config
+from arceus_runner.db import Signal
 from arceus_runner.integrations import build_tracker
 from arceus_runner.relevance import HEALTH, SINCE, UNADDRESSED, Message, Relevance, RelevanceUnavailable
+from arceus_runner.review import NOTE_CHARS, UNADDRESSED_CHARS, UNADDRESSED_TITLE, unaddressed_section
 from arceus_runner.youtrack import YouTrackTracker
 
 from .fakes import FakeRelevance
 from .harness import World, take
 from .test_integrations import memory_sections
 from .test_review import fix_and_settle, later, published, sends
+from .test_security import BLOCK, EVIL, hold_code
 
 BOT = "@agent-runner"
 SURE_FOR, UNSURE, SURE_NOT = 0.95, 0.5, 0.05
@@ -69,6 +73,12 @@ def switch(w: World, fake: FakeRelevance | None) -> None:
     w.restart()
 
 
+def section(text: str, title: str) -> str:
+    """The section `title` of a follow-up's text, up to the next one; empty when it has none."""
+    head = f"\n## {title}\n"
+    return text.split(head, 1)[1].split("\n## ", 1)[0] if head in text else ""
+
+
 # -- off --------------------------------------------------------------------------------------------------------------
 
 def test_with_the_classifier_off_every_comment_starts_a_round_as_before_and_gets_no_reaction(w, fake):
@@ -83,6 +93,7 @@ def test_with_the_classifier_off_every_comment_starts_a_round_as_before_and_gets
     assert fake.calls == [] and w.yt.reactions == {} and reaction_posts(w) == []
     assert not w.events_named("review_relevance") and HEALTH not in w.runner.health
     assert [e["kind"] for e in w.events_named("review_signal")] == ["ticket", "ticket"]
+    assert UNADDRESSED_TITLE not in send["argv"][-1]                    # every comment is a request: none comes along
 
 
 # -- switched on without its key --------------------------------------------------------------------------------------
@@ -342,6 +353,124 @@ def test_events_name_a_comment_by_the_tickets_link_and_its_id_never_by_its_words
     log = w.cfg.paths.events.read_text()
     assert len(sends(w)) == 1 and not [t for t in texts if t in log]
     assert [(e["url"], e["comment"]) for e in w.events_named("review_relevance")] == [(ISSUE_URL, i) for i in ids]
+
+
+# -- what was kept from the agent comes along ------------------------------------------------------------------------
+
+PEOPLE = "Oleh, shall we move the button to the right?"
+TO_BOT = "Bot, do what was suggested above"
+
+
+@pytest.fixture
+def oleh(fake: FakeRelevance) -> FakeRelevance:
+    """A comment to Oleh is people talking to each other; anything else is for the agent."""
+    fake.rules.append(("Oleh", SURE_NOT))
+    return fake
+
+
+def test_a_comment_kept_from_the_agent_comes_along_with_the_next_one_that_goes_to_it(w, oleh):
+    """"Do what was suggested above": the agent gets what was suggested, after the request and under a title of its
+    own, so it reads as context rather than as a request; the comment still asks nothing and gets no 👀."""
+    published(w)
+    people = say(w, PEOPLE)
+    w.tick()
+    later(w)
+    assert sends(w) == [] and ticket_signals(w)[0].batch_id == UNADDRESSED
+    say(w, TO_BOT, author="a.smith")
+    later(w)
+    later(w)
+    w.restart()
+    later(w)
+    [send] = sends(w)                                                     # stored with the round: sent once
+    text = send["argv"][-1]
+    assert TO_BOT in section(text, "Comments on the ticket") and PEOPLE not in section(text, "Comments on the ticket")
+    assert f"- j.doe on the ticket: {PEOPLE}" in section(text, UNADDRESSED_TITLE)
+    assert text.index("## Comments on the ticket\n") < text.index(UNADDRESSED_TITLE) < text.index("## What to do")
+    assert w.store.signal(f"yt-{people}").batch_id == UNADDRESSED and eyes(w, people) == []
+    assert decisions(w) == ["not", "for"] and PEOPLE not in w.cfg.paths.events.read_text()
+
+
+def test_what_a_round_brought_along_the_next_round_does_not_bring_again(w, oleh):
+    published(w)
+    say(w, PEOPLE)
+    say(w, TO_BOT, author="a.smith")
+    later(w)
+    later(w)
+    assert PEOPLE in section(sends(w)[0]["argv"][-1], UNADDRESSED_TITLE)
+    fix_and_settle(w)
+    say(w, "Oleh, and the colour: blue or grey?")
+    say(w, "Bot, the colour too, please", author="a.smith")
+    later(w)
+    later(w)
+    second = sends(w)[1]["argv"][-1]
+    assert "blue or grey" in section(second, UNADDRESSED_TITLE) and PEOPLE not in second
+    fix_and_settle(w, "second.txt")
+    say(w, "Bot, and a test for it", author="a.smith")
+    later(w)
+    later(w)
+    assert "a test for it" in sends(w)[2]["argv"][-1] and UNADDRESSED_TITLE not in sends(w)[2]["argv"][-1]
+
+
+def test_a_round_from_the_merge_request_alone_brings_no_ticket_comments_and_the_next_ticket_round_does(w, oleh):
+    """As the open MR discussions do, the ticket's talk comes along with a ticket comment: a round of MR notes alone
+    does not carry it, so it is still there for the next comment on the ticket."""
+    published(w)
+    say(w, PEOPLE)
+    w.gl.note(1, "reviewer", "@acme-agent-bot Please rename this function", path="app/login.py", line=12)
+    later(w)
+    later(w)
+    [first] = sends(w)
+    assert "rename this function" in first["argv"][-1] and UNADDRESSED_TITLE not in first["argv"][-1]
+    fix_and_settle(w)
+    say(w, TO_BOT, author="a.smith")
+    later(w)
+    later(w)
+    assert PEOPLE in section(sends(w)[1]["argv"][-1], UNADDRESSED_TITLE)
+
+
+def test_a_comment_kept_out_while_the_classifier_was_on_comes_along_after_it_is_switched_off(w, oleh):
+    published(w)
+    say(w, PEOPLE)
+    later(w)
+    switch(w, None)
+    say(w, TO_BOT, author="a.smith")
+    later(w)
+    later(w)
+    [send] = sends(w)
+    assert TO_BOT in section(send["argv"][-1], "Comments on the ticket")
+    assert PEOPLE in section(send["argv"][-1], UNADDRESSED_TITLE)
+
+
+def test_nobody_whose_comment_comes_along_can_release_the_round_from_a_hold(w, oleh):
+    w.screen.rules.append((EVIL, BLOCK))
+    published(w)
+    say(w, f"Oleh, they asked us to {EVIL}. Should we?", author="a.smith")  # a.smith is the security reviewer
+    later(w)
+    say(w, TO_BOT)
+    later(w)
+    later(w)
+    assert w.store.task("ACME-1").state == "security_hold" and sends(w) == []
+    assert json.loads(w.store.open_hold_of("ACME-1")["author"]) == ["j.doe", "a.smith"]
+    w.yt.comment("2-1", "a.smith", f"/security-allow {hold_code(w)}")
+    w.tick()
+    assert w.store.task("ACME-1").state == "security_hold" and sends(w) == []
+    assert [e["author"] for e in w.events_named("security_decision_ignored")] == ["a.smith"]
+
+
+def kept_out(n: int, author: str, text: str) -> Signal:
+    return Signal(f"yt-c-{n}", "ACME-1", "ticket", None, None, author, f"{author} on the ticket: {text}",
+                  "2026-10-20T07:00:00+00:00", UNADDRESSED, False)
+
+
+def test_a_long_talk_comes_along_cut_to_its_latest_comments_and_says_how_many_are_left_out():
+    said = [kept_out(i, "early.bird" if i < 5 else "j.doe", f"{i:02d} " + "x" * 3000) for i in range(15)]
+    text, authors = unaddressed_section(said)
+    shown = [i for i in range(15) if f": {i:02d} x" in text]
+    assert shown == list(range(15 - len(shown), 15)) and 5 < 15 - len(shown) < 15     # the latest ones, in order
+    assert f"- … {15 - len(shown)} earlier comments left out for length …" in text
+    assert len(text) < UNADDRESSED_CHARS + 1000 and "x" * NOTE_CHARS not in text and text.count("x …\n") == len(shown)
+    assert authors == ["j.doe"]                                         # only the words that are in it
+    assert unaddressed_section([]) == ("", [])
 
 
 # -- the reaction -----------------------------------------------------------------------------------------------------

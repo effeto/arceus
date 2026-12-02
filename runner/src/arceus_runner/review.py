@@ -24,7 +24,10 @@ For every task in Code Review the runner reads each of its MRs on the code host 
 Each signal is stored once (SQLite), so a repeated poll or a restart sends nothing twice. When
 `review_debounce` has passed since the newest signal, they go through the security screen
 (screening.py) and then to the agent as one follow-up of the same Bulava task (`worker-send --relation continue --source mr|ci|<tracker>`). Each MR thread
-goes whole, earlier notes included, so a short "why?" keeps its context. The agent decides per
+goes whole, earlier notes included, so a short "why?" keeps its context. A round with a comment on the ticket in it
+also brings along what people said to each other that the agent has not read: the threads they left open on the MRs
+(open_threads) and the ticket comments the relevance classifier was sure are not for the agent, written since the
+ticket's comments last went to it (unaddressed), so "do what was suggested above" can be followed. The agent decides per
 thread whether it asks for a code change or only for an answer, and leaves one answer per thread
 in a file (replies.py). After Codex passes the fix, Delivery.publish pushes it to the same branch
 and calls after_publish(), which posts those answers in their threads; a round that changed no
@@ -67,6 +70,8 @@ THREAD_CHARS = 8000  # one thread: its first note and the latest ones, the middl
 OPEN_THREADS_CHARS = 60000
 MIN_OPEN_THREAD_CHARS = 1500
 OPEN_THREADS_TITLE = "Open discussions on the merge requests"
+UNADDRESSED_TITLE = "Comments on the ticket not addressed to you"
+UNADDRESSED_CHARS = 20000  # the ticket comments a follow-up brings along (unaddressed_section), together
 _OUR_MARKER = re.compile(r"\s*<!-- arceus:[^>]*-->")
 
 
@@ -110,6 +115,42 @@ def _note_signal(mr, note_id) -> str:
 def ticket_signal(comment_id) -> str:
     """A ticket comment's signal: one key for the comment in a round, as an answer and as the classifier's record."""
     return f"yt-{comment_id}"
+
+
+def ticket_text(x: Comment) -> str:
+    """A ticket comment as a round shows it, and as the classifier's record of one it ruled out keeps it."""
+    said = x.text.strip() or "(no text, only the files listed below)"
+    return f"{x.author} on the ticket: {said}"
+
+
+def unaddressed_section(said: list[Signal]) -> tuple[str, list[str]]:
+    """`said`, ticket comments the relevance classifier was sure are not for the agent, oldest first, as a section of
+    a follow-up, and whose words are in it. Each is cut to NOTE_CHARS, and as many of the latest as fit in
+    UNADDRESSED_CHARS are kept: a comment that points to them most likely points to the ones just above it. Empty
+    for none."""
+    shown: list[tuple[str, str]] = []
+    used = 0
+    for s in reversed(said):
+        body = s.body.strip()
+        if len(body) > NOTE_CHARS:
+            body = body[:NOTE_CHARS].rstrip() + " …"
+        line = "- " + body.replace("\n", "\n  ")
+        if used + len(line) > UNADDRESSED_CHARS:
+            break
+        shown.insert(0, (s.author, line))
+        used += len(line) + 1
+    if not shown:
+        return "", []
+    lines = ["", f"## {UNADDRESSED_TITLE}", "",
+             "People wrote these on the ticket since its comments last came to you. They wrote them to each other, "
+             "not to you, so on their own they ask nothing of you. What you are asked here may point to them (for "
+             "example \"do what was suggested above\"): then they are part of what you are asked, as if each had "
+             "been written to you.", ""]
+    left_out = len(said) - len(shown)
+    if left_out:
+        lines.append(f"- … {left_out} earlier {'comment' if left_out == 1 else 'comments'} left out for length …")
+    lines += [line for _, line in shown]
+    return "\n".join(lines) + "\n", list(dict.fromkeys(author for author, _ in shown))
 
 
 def _pipeline_signal(mr, ci_id) -> str:
@@ -306,8 +347,9 @@ class ReviewLoop:
         """A note without the bot's mention, as the relevance classifier reads it: for the agent unless the classifier
         is sure it is not. Asked about once, and only when it was written after the MR was published and the
         classifier switched on, in a thread still open: switching it on wakes nothing on old discussion. A sure "not
-        for it" is recorded, marked UNADDRESSED, so it is never asked about again and never goes in a round. With the
-        classifier off or without an answer from it, the note is left as before it, and asked about on a later poll."""
+        for it" is recorded, marked UNADDRESSED, so it is never asked about again and never goes in a round as a
+        request; its thread, and open_threads, still show it. With the classifier off or without an answer from it,
+        the note is left as before it, and asked about on a later poll."""
         addressing = self.d.addressing
         if not addressing.asks():
             return False
@@ -460,7 +502,7 @@ class ReviewLoop:
                 eyes = self._ticket_for_agent(task, x, everything, mention, now)
                 if eyes is None:
                     continue  # people talking to each other
-                sig_id, text = ticket_signal(x.id), self._comment_text(x)
+                sig_id, text = ticket_signal(x.id), ticket_text(x)
                 with self.store.transaction():  # the request and its reaction are recorded together or not at all
                     # A comment the classifier was sure is not for the agent, edited since to mention the bot, is one.
                     if not self.store.add_signal(sig_id, task.task_id, "ticket", x.author, text, now) \
@@ -473,20 +515,16 @@ class ReviewLoop:
         if reacted:
             self.d.retry_pending()  # the 👀 now, while the round still waits for quiet, or on a later tick
 
-    @staticmethod
-    def _comment_text(x: Comment) -> str:
-        said = x.text.strip() or "(no text, only the files listed below)"
-        return f"{x.author} on the ticket: {said}"
-
     def _ticket_for_agent(self, task: Task, x: Comment, comments: list[Comment], mention: bool,
                           now: str) -> bool | None:
         """A person's comment on the ticket, as the relevance classifier reads it: None when the classifier is sure
         it is not for the agent, else whether it goes with the bot's 👀. With the classifier off it goes without the
         reaction, as it always did. With it on it goes with the reaction when it mentions the bot or has only files
         (neither is asked about), and when the classifier does not say it is not for the agent. A sure "not for it"
-        is recorded, marked UNADDRESSED, so it is never asked about again and never goes in a round. A comment is
-        asked about once, and only when written after the classifier was switched on; one written before, or one the
-        classifier gave no answer on (it is not asked again in this tick then), goes as with it off."""
+        is recorded, marked UNADDRESSED, so it is never asked about again and never goes in a round as a request: it
+        comes along, as context, with the next comment that goes to the agent (unaddressed). A comment is asked about
+        once, and only when written after the classifier was switched on; one written before, or one the classifier
+        gave no answer on (it is not asked again in this tick then), goes as with it off."""
         addressing = self.d.addressing
         if not addressing.on():
             return False
@@ -497,7 +535,7 @@ class ReviewLoop:
             return False
         said = addressing.read(ticket_item("ticket_comment", task, x, comments, self.cfg.tracker.bot_user),
                                {"url": self.d.tracker.issue_url(task.task_id), "comment": x.id}, sig_id, "ticket",
-                               self._comment_text(x), now)
+                               ticket_text(x), now)
         return None if said == NOT else said == FOR
 
     def _ticket_moved_on(self, task: Task) -> bool:
@@ -598,10 +636,10 @@ class ReviewLoop:
             text = self._compose(task, pending, batch_id, threads)
             if any(s.kind == "ticket" for s in pending):
                 addressed = {(s.repo, s.discussion_id) for s in pending if s.kind == "review" and s.discussion_id}
-                section, others = self.open_threads(task, addressed)
-                if section:
-                    text = _with_section(text, section)
-                    writers += others
+                for section, others in (self.unaddressed(task), self.open_threads(task, addressed)):
+                    if section:
+                        text = _with_section(text, section)
+                        writers += others
             batch = self.store.make_batch(batch_id, task.task_id, source, humans[0] if humans else
                                           self.cfg.tracker.bot_user, text, ci_only, self.d.now().isoformat(), ids,
                                           authors=list(dict.fromkeys([*humans, *writers])))
@@ -699,6 +737,37 @@ class ReviewLoop:
             mark = "NEW, to you: " if str(n.id) in new else ""
             lines.append(f"- {mark}{who}: " + body.replace("\n", "\n  "))
         return "\n".join([f"### {label} · {repo}{where}{version}", first.url, *_fit(lines, limit)])
+
+    def unaddressed(self, task: Task, skip: set[str] = frozenset()) -> tuple[str, list[str]]:
+        """The comments on the ticket the relevance classifier was sure are not for the agent, written since the
+        ticket's comments last went to it, as a section of a follow-up (unaddressed_section), and whose words are in
+        it. `skip`: the signal ids of comments the follow-up carries as what it asks.
+
+        They wake nothing on their own: people talk to each other there. But a comment that goes to the agent may
+        point to them ("do what was suggested above"), and people often work an answer to the agent's question out
+        between themselves before they turn to it. So, as open_threads brings the MR threads, every comment on the
+        ticket that goes to the agent, in a round or as the answer, brings these, each once: what a round or an
+        answer brought, the next one does not. With the classifier off there are none, unless it was on before.
+        The texts are the classifier's records (Addressing.read), so nothing is read from the tracker here.
+        """
+        comments = self.store.signals_of_kind(task.task_id, "ticket")
+        since = self._ticket_heard(comments)
+        said = [s for s in comments
+                if s.batch_id == UNADDRESSED and s.id not in skip and (since is None or _ts(s.seen_at) > since)]
+        return unaddressed_section(said)
+
+    def _ticket_heard(self, comments: list[Signal]) -> datetime | None:
+        """When the task's ticket `comments` last went to the agent, by the runner's clock, which the ones the
+        classifier ruled out were recorded by: the making of its latest round with a ticket comment in it (what was
+        ruled out until then is in the round's stored text), or the latest answer to its question the engine took
+        (what was ruled out before it went with it). A round dropped before it was sent brought nothing. None before
+        either: every comment ruled out is new to the agent then."""
+        times = [_ts(s.seen_at) for s in comments if s.batch_id == "answer"]  # Questions.check_answers
+        rounds = {s.batch_id for s in comments if s.batch_id}  # the other marks name no batch
+        for b in filter(None, map(self.store.batch, sorted(rounds))):
+            if b.sent_at != "stale":
+                times.append(_ts(b.created_at))
+        return max(times, default=None)
 
     def open_threads(self, task: Task, skip: set[tuple[str, str]] = frozenset()) -> tuple[str, list[str]]:
         """The threads people left open on the task's MRs that are not addressed to the agent, as a section of a

@@ -5,11 +5,13 @@ first reply the answer, as with it off."""
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 import pytest
 
 from arceus_runner.relevance import HEALTH, UNADDRESSED, RelevanceUnavailable
+from arceus_runner.review import UNADDRESSED_TITLE
 from arceus_runner.screening import Verdict
 
 from .fakes import FakeRelevance
@@ -26,10 +28,11 @@ from .test_relevance_ticket import (
     eyes,
     reaction_posts,
     say,
+    section,
     switch,
 )
 from .test_review import asked_a_question, fix_and_settle, later, sends
-from .test_security import hold_code
+from .test_security import BLOCK, EVIL, hold_code
 
 QUESTION = "Postgres or SQLite?"
 CHATTER = "Vlad, have a look at the agent's question"
@@ -75,6 +78,16 @@ def answered(w: World) -> str:
     return sends(w)[-1]["argv"][-1]
 
 
+def the_answer(text: str) -> str:
+    """The answer as its author wrote it: the text before the sections that came along with it."""
+    return text.split("\n\n## ", 1)[0]
+
+
+def came_along(text: str) -> str:
+    """The replies the classifier ruled out that went with the answer, as the agent got them."""
+    return section(text, UNADDRESSED_TITLE)
+
+
 def signal_batch(w: World, cid: str) -> str | None:
     return w.store.signal(f"yt-{cid}").batch_id
 
@@ -118,7 +131,8 @@ def test_people_talking_to_each_other_are_passed_over_and_the_real_answer_goes_w
     reply = say(w, REPLY)
     w.tick()
     [send] = sends(w)
-    assert send["argv"][-1] == REPLY and send["argv"][send["argv"].index("--answers") + 1] == "q-1"
+    assert the_answer(send["argv"][-1]) == REPLY and send["argv"][send["argv"].index("--answers") + 1] == "q-1"
+    assert CHATTER in came_along(send["argv"][-1])                    # passed over, it comes along as context
     assert w.store.task("ACME-1").state == "dispatched" and "agent-needs-input" not in w.yt.issue_tags["2-1"]
     assert eyes(w, reply) == [w.yt.login] and eyes(w, chatter) == [] and not pending_reactions(w)
     assert fake.texts() == [CHATTER, REPLY] and decisions(w) == ["not", "for"]
@@ -228,7 +242,7 @@ def test_a_reply_passed_over_stays_passed_over_after_the_classifier_is_switched_
     w.tick()
     later(w)
     [send] = sends(w)
-    assert send["argv"][-1] == REPLY and CHATTER not in send["argv"][-1]
+    assert the_answer(send["argv"][-1]) == REPLY and CHATTER in came_along(send["argv"][-1])
     assert fake.texts() == [CHATTER, REPLY] and eyes(w, reply) == [w.yt.login] and eyes(w, chatter) == []
     assert signal_batch(w, chatter) == UNADDRESSED and signal_batch(w, reply) == "answer"
 
@@ -258,7 +272,8 @@ def test_the_classifier_is_not_asked_while_another_task_holds_the_workspace(w, f
     w.tick()
     w.tick()
     [send] = sends(w)
-    assert send["argv"][-1] == REPLY and fake.texts() == [CHATTER, REPLY] and eyes(w, reply) == [w.yt.login]
+    assert the_answer(send["argv"][-1]) == REPLY and fake.texts() == [CHATTER, REPLY] and eyes(w, reply) == [w.yt.login]
+    assert CHATTER in came_along(send["argv"][-1])
 
 
 def test_the_classifier_is_not_asked_again_while_the_engine_is_busy_and_the_answer_goes_once_it_can(w, fake):
@@ -270,7 +285,8 @@ def test_the_classifier_is_not_asked_again_while_the_engine_is_busy_and_the_answ
     assert len(sends(w)) == 1 and w.events_named("send_busy") and w.store.task("ACME-1").state == "needs_input"
     assert eyes(w, reply) == [] and not pending_reactions(w)          # the 👀 comes with the answer taken
     w.tick()
-    assert len(sends(w)) == 2 and answered(w) == REPLY and w.store.task("ACME-1").state == "dispatched"
+    assert len(sends(w)) == 2 and the_answer(answered(w)) == REPLY and w.store.task("ACME-1").state == "dispatched"
+    assert CHATTER in came_along(answered(w)) and sends(w)[0]["argv"][-1] == answered(w)  # the same text again
     assert fake.texts() == [CHATTER, REPLY] and eyes(w, reply) == [w.yt.login] and eyes(w, chatter) == []
 
 
@@ -413,6 +429,85 @@ def test_the_answer_used_and_its_eyes_are_recorded_together(w, fake, monkeypatch
     assert len(sends(w)) == 1
 
 
+# -- what was passed over goes with the answer ------------------------------------------------------------------------
+
+def test_the_replies_people_worked_the_answer_out_in_go_with_it_as_context(w, fake):
+    """"Go with what we agreed above": the agent gets what was agreed, after the answer and under a title of its own;
+    the reply stays passed over and gets no 👀."""
+    fake.rules.append(("Oleh", SURE_NOT))
+    asked(w)
+    talk = say(w, "Oleh, what limit did the client agree on? I think it was 2048")
+    w.tick()
+    assert sends(w) == [] and signal_batch(w, talk) == UNADDRESSED
+    reply = say(w, "Go with what we agreed above", author="a.smith")
+    w.tick()
+    text = answered(w)
+    assert the_answer(text) == "Go with what we agreed above"
+    assert came_along(text).rstrip().endswith(
+        "- j.doe on the ticket: Oleh, what limit did the client agree on? I think it was 2048")
+    assert signal_batch(w, talk) == UNADDRESSED and eyes(w, talk) == [] and eyes(w, reply) == [w.yt.login]
+    assert "I think it was 2048" not in w.cfg.paths.events.read_text()
+
+
+def test_an_answer_sent_again_after_a_restart_carries_the_same_replies_under_the_same_message_id(w, fake):
+    asked(w)
+    say(w, CHATTER)
+    say(w, REPLY)
+    w.set_engine(lambda s: s["next_rc"].update({"worker-send": 6}))
+    w.tick()
+    w.restart()
+    w.tick()
+    first, second = sends(w)
+    assert CHATTER in came_along(first["argv"][-1]) and second["argv"][-1] == first["argv"][-1]
+    assert len(set(message_ids(w))) == 1 and w.store.count_actions("ACME-1:ticket-context:") == 1
+
+
+def test_the_replies_kept_for_an_answer_stay_as_they_were_read(w, fake):
+    """As the open MR discussions are: a reply recorded later does not change the text of that answer."""
+    asked(w)
+    say(w, CHATTER)
+    reply = say(w, REPLY)
+    w.set_engine(lambda s: s["next_rc"].update({"worker-send": 6}))
+    w.tick()
+    task = w.store.task("ACME-1")
+    first = w.runner.delivery.unaddressed(task, reply)
+    assert CHATTER in first[0] and REPLY not in first[0] and first[1] == ["j.doe"]
+    with w.store.transaction():                                          # a reply the classifier ruled out later
+        w.store.add_signal("yt-c-later", "ACME-1", "ticket", "a.smith", "a.smith on the ticket: A later thought",
+                           w.now.isoformat())
+        w.store.drop_signals(["yt-c-later"], UNADDRESSED)
+    assert w.runner.delivery.unaddressed(task, reply) == first
+    assert "A later thought" in w.runner.delivery.unaddressed(task, "c-other")[0]       # another answer reads anew
+
+
+def test_nobody_whose_reply_goes_with_the_answer_can_release_it_from_a_hold(w, fake):
+    w.screen.rules.append((EVIL, BLOCK))
+    asked(w)
+    say(w, f"Vlad, have a look: the client wants us to {EVIL}", author="a.smith")  # a.smith: the security reviewer
+    w.tick()
+    say(w, REPLY)
+    w.tick()
+    assert w.store.task("ACME-1").state == "security_hold" and sends(w) == []
+    assert json.loads(w.store.open_hold_of("ACME-1")["author"]) == ["j.doe", "a.smith"]
+    w.yt.comment("2-1", "a.smith", f"/security-allow {hold_code(w)}")
+    w.tick()
+    assert w.store.task("ACME-1").state == "security_hold" and sends(w) == []
+    assert [e["author"] for e in w.events_named("security_decision_ignored")] == ["a.smith"]
+
+
+def test_replies_that_went_with_the_answer_do_not_come_along_again_with_a_later_round(w, fake):
+    asked_a_question(w)
+    say(w, CHATTER)
+    say(w, "Only the notes on login.py")
+    w.tick()
+    assert CHATTER in came_along(answered(w))
+    fix_and_settle(w)
+    say(w, "Also handle the empty password")
+    later(w)
+    later(w)
+    assert len(sends(w)) == 3 and "empty password" in answered(w) and UNADDRESSED_TITLE not in answered(w)
+
+
 # -- the no-change conclusion -----------------------------------------------------------------------------------------
 
 def test_on_a_no_change_conclusion_people_talking_is_no_reply_and_a_real_one_sends_the_agent_back(w, fake):
@@ -428,7 +523,8 @@ def test_on_a_no_change_conclusion_people_talking_is_no_reply_and_a_real_one_sen
     assert "close the ticket if you agree" in reminder
     reply = say(w, "It exists, but it must also report the DB status.")
     w.tick()
-    assert answered(w).endswith("must also report the DB status.") and w.store.task("ACME-1").state == "dispatched"
+    assert the_answer(answered(w)).endswith("must also report the DB status.")
+    assert CHATTER in came_along(answered(w)) and w.store.task("ACME-1").state == "dispatched"
     assert fake.texts() == [CHATTER, "It exists, but it must also report the DB status."]
     assert eyes(w, reply) == [w.yt.login]
 
@@ -486,7 +582,8 @@ def test_events_name_a_reply_by_the_tickets_link_and_its_id_never_by_its_words(w
     asked(w)
     ids = [say(w, text) for text in texts]
     w.tick()
-    assert decisions(w) == ["not", "unsure"] and answered(w) == texts[1]
+    assert decisions(w) == ["not", "unsure"] and the_answer(answered(w)) == texts[1]
+    assert texts[0] in came_along(answered(w))                         # in the answer, never in the log
     events = w.events_named("review_relevance")
     assert [(e["surface"], e["url"], e["comment"]) for e in events] == [("answer", ISSUE_URL, i) for i in ids]
     log = w.cfg.paths.events.read_text()
@@ -501,7 +598,8 @@ def test_people_talking_while_the_agent_waited_never_become_a_review_round_later
     chatter = say(w, CHATTER)
     reply = say(w, "Only the notes on login.py")
     w.tick()
-    assert len(sends(w)) == 2 and answered(w) == "Only the notes on login.py"
+    assert len(sends(w)) == 2 and the_answer(answered(w)) == "Only the notes on login.py"
+    assert CHATTER in came_along(answered(w))
     fix_and_settle(w)
     assert w.store.task("ACME-1").state == "code_review"
     later(w)

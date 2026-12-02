@@ -14,7 +14,7 @@ from arceus_runner.gitops import GitError
 from arceus_runner.http import ServiceError
 from arceus_runner.integrations import Comment, key_part
 from arceus_runner.relevance import AS_OFF, NOT, UNADDRESSED, ticket_item
-from arceus_runner.review import ticket_signal
+from arceus_runner.review import ticket_signal, ticket_text
 from arceus_runner.screening import is_decision, trusted
 from arceus_runner.texts import (
     CONTINUE,
@@ -93,15 +93,29 @@ class Questions:
         review = getattr(self, "review", None)
         if not review:
             return "", []
-        key = f"{task.task_id}:mr-context:{ref}"
+        return self._read_once(task, f"{task.task_id}:mr-context:{ref}", "mr_context", review.open_threads)
+
+    def unaddressed(self, task: Task, answer_id: str) -> tuple[str, list[str]]:
+        """The ticket comments the relevance classifier ruled out since the ticket's comments last went to the agent,
+        the replies people worked the answer out in among them, for the answer, comment `answer_id`
+        (ReviewLoop.unaddressed). Read once and kept, as open_threads keeps the MR discussions."""
+        review = getattr(self, "review", None)
+        if not review:
+            return "", []
+        return self._read_once(task, f"{task.task_id}:ticket-context:answer:{answer_id}", "ticket_context",
+                               lambda t: review.unaddressed(t, {ticket_signal(answer_id)}))
+
+    def _read_once(self, task: Task, key: str, kind: str, read) -> tuple[str, list[str]]:
+        """What `read(task)` gives, a section of a follow-up and whose words are in it, kept in the journal under
+        `key` the first time it is read, and the same from then on."""
         kept = self.store.action(key)
         if kept:
             data = json.loads(kept[1] or "{}")
             return data.get("text", ""), data.get("writers", [])
-        text, writers = review.open_threads(task)
+        text, writers = read(task)
         payload = json.dumps({"text": text, "writers": writers})
         with self.store.transaction():
-            self.store.action_intent(key, task.task_id, "mr_context", payload)
+            self.store.action_intent(key, task.task_id, kind, payload)
             self.store.action_done(key, payload)
         return text, writers
 
@@ -110,8 +124,9 @@ class Questions:
         security reviewer's decision nor a request for a code review. With the relevance classifier off it is the
         first such comment. With it on, people may be talking to each other while the agent waits: the first one the
         classifier does not rule out is the answer (_answer), and it gets the bot's 👀 once the engine has it, unless
-        it went as it would with the classifier off. Until there is an answer the question waits as it does without
-        any comment: the reminder and the deadline count from when it was asked."""
+        it went as it would with the classifier off. The replies it ruled out go with the answer, as what people
+        worked it out in (unaddressed), as the open MR discussions do. Until there is an answer the question waits as
+        it does without any comment: the reminder and the deadline count from when it was asked."""
         c = self.cfg.tracker
         for task in self.store.tasks("needs_input"):
             try:
@@ -141,6 +156,9 @@ class Questions:
                 tags, new_tags = self._changed_tags(task)
                 if tags:
                     text += f"\n\n{tags}"
+                said, talkers = self.unaddressed(task, answer.id)
+                if said:
+                    text += f"\n{said}"
                 threads, writers = self.open_threads(task, f"answer:{answer.id}")
                 if threads:
                     text += f"\n{threads}"
@@ -148,7 +166,7 @@ class Questions:
                     text, files = materials.with_section(
                         text, files, self._files_folder(task),
                         [(f"the answer by {answer.author}", str(answer.id), answer.text)])
-                clearance = self.gate.clear(task, "answer", text, authors=[answer.author, *writers,
+                clearance = self.gate.clear(task, "answer", text, authors=[answer.author, *talkers, *writers,
                                                                            *(m.attachment.author for m in files)],
                                             resume_state="needs_input", files=materials.screen_files(files))
                 if clearance is None or not self.workspace.followup_ready(task):
@@ -191,10 +209,11 @@ class Questions:
         With the relevance classifier off it is the first reply, without the reaction. With it on it is the first
         reply the classifier does not rule out. One that mentions the bot or has only files is not asked about and
         gets the reaction, as does one the classifier takes for the answer or is not sure about. One it is sure is
-        not the answer is recorded, marked UNADDRESSED, and never asked about again: it is not the answer while the
-        classifier is on, even after it was switched off and on again since, and never comes up in a review round
-        later (ReviewLoop). Any other written before the classifier was switched on, or one it gave no answer on (it
-        is not asked again in this tick then), is the answer as with it off, without the reaction.
+        not the answer is recorded, marked UNADDRESSED, as a round shows a ticket comment, and never asked about
+        again: it is not the answer while the classifier is on, even after it was switched off and on again since,
+        and never comes up as a request in a review round later (ReviewLoop). It goes with the answer as context
+        (ReviewLoop.unaddressed). Any other written before the classifier was switched on, or one it gave no answer on
+        (it is not asked again in this tick then), is the answer as with it off, without the reaction.
 
         With the classifier on, the reply taken is kept with the question, with whether it gets the reaction, however
         it was taken, as open_threads keeps what it read. The answer is read again on every tick until the engine
@@ -230,7 +249,7 @@ class Questions:
                 return self._keep_answer(task, key, x, eyes=False)
             said = addressing.read(ticket_item("answer", task, x, comments, self.cfg.tracker.bot_user),
                                    {"url": self.tracker.issue_url(task.task_id), "comment": x.id}, sig_id, "ticket",
-                                   x.text, self.now().isoformat())
+                                   ticket_text(x), self.now().isoformat())
             if said == NOT:
                 continue
             return self._keep_answer(task, key, x, eyes=said != AS_OFF)

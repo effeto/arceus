@@ -163,9 +163,10 @@ security:
 
 # Which comments are meant for the agent. off: an MR note wakes it only with the bot's mention, every ticket comment
 # does. jev: every comment of a person is read, and only one TypeSafe's hosted classifier is sure is not for the agent
-# is left out; people's comments, with what they follow, then go to TypeSafe's API (in the US). Put its key
-# (token_env) in secrets.env before switching it on, as the console does not look there: without it the runner reads
-# comments as with it off, and its health warns until the key is there and the runner restarted.
+# starts nothing (it comes along, as context, with the next comment that goes); people's comments, with what they
+# follow, then go to TypeSafe's API (in the US). Put its key (token_env) in secrets.env before switching it on, as the
+# console does not look there: without it the runner reads comments as with it off, and its health warns until the
+# key is there and the runner restarted.
 # `arceus-runner check` fails without the key, and with it tries the key and the model with one question about an
 # invented comment. Details: docs/task-lifecycle.md.
 relevance:

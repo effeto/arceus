@@ -32,8 +32,11 @@ agent.
   asked again: a sure "not for it" is recorded, marked `unaddressed`; a note or a ticket comment it let through is a
   signal like any other; the reply taken for the answer to the agent's question is kept with the question, however
   it was taken, so a retry, a crash or a text held by the security screen never makes another reply the answer
-  (Questions._answer). A comment it gave no answer on is read as with it off: a ticket comment or a reply goes then,
-  a note waits and is asked about again on a later poll. Not in the same tick after an outage, though, so a
+  (Questions._answer). A comment kept from the agent asks nothing of it, but is not lost to it: a note shows in its
+  thread and among the open discussions, and a ticket comment comes along, as context, with the next comment on the
+  ticket that goes to the agent, in a round or as the answer (ReviewLoop.unaddressed), for "do what was suggested
+  above". A comment it gave no answer on is read as with it off: a ticket comment or a reply goes then, a note waits
+  and is asked about again on a later poll. Not in the same tick after an outage, though, so a
   classifier that hangs costs one timeout a tick; and a note it refused MAX_REFUSALS times is not asked about again
   while the runner runs. Its health check warns once its calls have gone without an answer for longer than
   `slack.notify.service_down_after` (how long the tracker may be unreachable before it is news), and never fails:
@@ -61,7 +64,8 @@ from arceus_runner.times import parse_time, utc_text
 from arceus_runner.workspace_run import encodable
 
 # How a comment the classifier is sure is not for the agent is marked among the signals (db.drop_signals): recorded,
-# so it is never asked about again, and never part of a round.
+# so it is never asked about again, and never a request in a round. A ticket comment's record is its text as a round
+# shows it: it comes along, as context, with the next comment that goes to the agent (ReviewLoop.unaddressed).
 UNADDRESSED = "unaddressed"
 SINCE = "relevance_since"  # runner_state: since when the classifier reads comments
 HEALTH = "relevance.classifier"
@@ -288,9 +292,9 @@ class Addressing:
         NOT when it is sure the comment is not for the agent, AS_OFF when it gave no answer. `where` goes to
         events.jsonl with the decision (decide). A sure "not for it" is recorded as signal `sig_id` of `kind`, with
         `body` as a round shows it and `keys` (a note's repository and thread, which a note reopened later by a
-        mention of the bot needs), marked UNADDRESSED, so it is never asked about again and never goes in a round;
-        `body` is kept encodable, as a person may have written half an emoji. A comment the classifier refused
-        MAX_REFUSALS times is AS_OFF without asking it, and without an event."""
+        mention of the bot needs), marked UNADDRESSED, so it is never asked about again and never goes in a round as
+        a request; `body` is kept encodable, as a person may have written half an emoji. A comment the classifier
+        refused MAX_REFUSALS times is AS_OFF without asking it, and without an event."""
         if self._refused.get(sig_id, 0) >= MAX_REFUSALS:
             return AS_OFF
         d = self.decide(item, **where)
