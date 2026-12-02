@@ -476,15 +476,16 @@ class FakeRelevance:
 
 class FakeJev:
     """TypeSafe's Jev API as the runner calls it. POST /v1/systemone answers each question with `probability` as
-    `model` (the exact version, as the real one names it); GET /v1/models lists `aliases`. A key other than `key` is
-    refused with 401. `fail`: a path answered with a status, or an exception raised for it; a 422 echoes the request
-    back in `input`, as the real API does. `raw`: the bytes /v1/systemone answers with instead."""
+    `model` (the exact version, as the real one names it), and refuses one with a model not in `known` with 400, as
+    the real API does. A key other than `key` is refused with 401. `fail`: a path answered with a status, or an
+    exception raised for it; a 422 echoes the request back in `input`, as the real API does. `raw`: the bytes
+    /v1/systemone answers with instead."""
 
     def __init__(self, key: str = "ts-test-key-0001", probability: object = 0.5, model: str = "jev-1.14.0"):
         self.key = key
         self.probability = probability
         self.model = model
-        self.aliases = ["jev-latest", "jev-preview"]
+        self.known = {"jev-latest", "jev-preview", "jev-1.14.0", "jev-1.13.0"}  # the models it takes: aliases, versions
         self.fail: dict[str, int | Exception] = {}
         self.raw: bytes | None = None
         self.requests: list[httpx.Request] = []
@@ -507,13 +508,14 @@ class FakeJev:
                                               "type": "value_error", "input": body, "ctx": {}}]}, 422)
         if failure:
             return json_response({"detail": "error"}, failure)
-        if path == "/v1/models" and request.method == "GET":
-            return json_response({"models": [{"name": n, "description": "", "release_date": "2026-10-14"}
-                                             for n in self.aliases]})
         if path == "/v1/systemone" and request.method == "POST":
+            body = json.loads(request.content)
+            if body["model"] not in self.known:
+                return json_response({"error_type": "api_usage_error", "message": f"Unknown model: {body['model']}"},
+                                     400)
             if self.raw is not None:
                 return httpx.Response(200, content=self.raw, headers={"content-type": "application/json"})
-            questions = json.loads(request.content)["questions"]
+            questions = body["questions"]
             return json_response({"model": self.model, "answers": {q: {"noul": self.probability} for q in questions},
                                   "usage": {"input_tokens": 100, "output_tokens": 0}})
         return json_response({"detail": "Not Found"}, 404)

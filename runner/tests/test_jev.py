@@ -19,7 +19,7 @@ from arceus_runner.jev import (COMMENT_CHARS, EARLIER, EARLIER_CHARS, QUESTIONS,
                                build_jev, check_jev, jev_client)
 from arceus_runner.relevance import UNADDRESSED, Answer, Decision, Item, Message, Relevance, RelevanceUnavailable
 
-from .conftest import FakeClock, example_raw, json_response
+from .conftest import FakeClock, example_raw
 from .fakes import FakeGitLab, FakeJev, FakeYouTrack
 from .harness import World, iso
 from .test_config import write, write_secrets
@@ -407,46 +407,109 @@ def check(cfg, secrets, api, **relevance) -> list[Check]:
         jev.close()
 
 
-def test_check_takes_a_listed_alias_and_a_version_whether_listed_or_not(cfg, keyed, api):
-    assert check(cfg, keyed, api, model="jev-latest") == [
-        Check("relevance.auth", "ok", "TYPESAFE_API_KEY accepted"), Check("relevance.model", "ok", "jev-latest")]
+def unusable(why: str) -> list[Check]:
+    return [Check("relevance.request", "fail", f"TypeSafe's answer cannot be used ({why}): no comment can be "
+                                               "classified")]
+
+
+def test_check_asks_one_question_about_an_invented_comment_with_the_configured_model(cfg, keyed, api):
+    """TypeSafe's list of models names its aliases alone: only a question tells whether it takes a version. It is
+    asked as the runner asks about a comment, about one nobody wrote."""
+    assert check(cfg, keyed, api) == [Check("relevance.auth", "ok", "TYPESAFE_API_KEY accepted"),
+                                      Check("relevance.model", "ok", "jev-1.14.0 answers")]
     [r] = api.requests
     assert (r.method, str(r.url), r.headers["authorization"]) == (
-        "GET", "https://api.typesafe.ai/v1/models", f"Bearer {KEY}")
-    assert check(cfg, keyed, api) == [  # the default: a version the list does not name
-        Check("relevance.auth", "ok", "TYPESAFE_API_KEY accepted"),
-        Check("relevance.model", "ok", "jev-1.14.0: a version, taken whether listed or not (TypeSafe lists "
-                                       "jev-latest, jev-preview)")]
+        "POST", "https://api.typesafe.ai/v1/systemone", f"Bearer {KEY}")
+    [body] = api.asked()
+    assert body["model"] == "jev-1.14.0"
+    assert body["state"] == {"task": "Add a health check endpoint",
+                             "agent_accounts": ["agent-runner", "acme-agent-bot"],
+                             "comment": {"from": "a.person", "text": "LGTM"}}
+    assert body["questions"] == {"for_agent": {"type": "noul", **QUESTIONS["ticket_comment"]}}
 
 
-@pytest.mark.parametrize("model", ["jev-lates", "jev", "jev-1.14"])
+def test_check_names_the_version_an_alias_answers_as(cfg, keyed, api):
+    assert check(cfg, keyed, api, model="jev-latest")[1] == Check("relevance.model", "ok",
+                                                                  "jev-latest answers as jev-1.14.0")
+    assert api.asked()[0]["model"] == "jev-latest"
+    api.model = None  # an answer that names no model: the configured one answered
+    assert check(cfg, keyed, api, model="jev-latest")[1] == Check("relevance.model", "ok", "jev-latest answers")
+
+
+@pytest.mark.parametrize("model", ["jev-1.14.9", "jev-9.0.0", "jev-banana", "jev-lates"])
 def test_check_fails_a_model_typesafe_does_not_know(cfg, keyed, api, model):
-    [_, found] = check(cfg, keyed, api, model=model)
-    assert found == Check("relevance.model", "fail", f"{model!r} is not a model TypeSafe lists (jev-latest, "
-                                                     "jev-preview), nor a version such as jev-1.14.0")
+    """TypeSafe refuses a question with a model it does not know (HTTP 400, "Unknown model"), a version included."""
+    assert check(cfg, keyed, api, model=model) == [
+        Check("relevance.model", "fail", f"TypeSafe refused a question with model {model} (HTTP 400): no comment can "
+                                         "be classified; check relevance.model, a version such as jev-1.14.0")]
+    assert [b["model"] for b in api.asked()] == [model]
 
 
-def test_check_fails_a_refused_key_without_showing_it(cfg, keyed, api):
-    api.key = "another-key-0002"
+@pytest.mark.parametrize("status", [422, 404, 413])
+def test_check_shows_a_refused_question_by_its_status_alone(cfg, keyed, api, status):
+    """A 422 repeats the request: what TypeSafe says of a refusal is never shown, nor anything of what was asked."""
+    api.fail[SYSTEMONE] = status
     [found] = check(cfg, keyed, api)
-    assert found.name == "relevance.auth" and found.status == "fail" and "TYPESAFE_API_KEY" in found.detail
-    assert "HTTP 401" in found.detail and KEY not in found.detail
+    assert found == Check("relevance.model", "fail", f"TypeSafe refused a question with model jev-1.14.0 (HTTP "
+                                                     f"{status}): no comment can be classified; check relevance.model, "
+                                                     "a version such as jev-1.14.0")
+    assert not any(word in found.detail for word in ("LGTM", "health check", "Input should be valid", "error"))
 
 
-@pytest.mark.parametrize("failure", [httpx.ConnectError("[Errno 8] nodename nor servname provided"), 529, 503])
-def test_check_fails_when_typesafe_cannot_be_reached(cfg, keyed, api, failure):
-    api.fail["/v1/models"] = failure
-    [found] = check(cfg, keyed, api)
+@pytest.mark.parametrize("refused", ["key", 403])
+def test_check_fails_a_refused_key_without_showing_it(cfg, keyed, api, refused):
+    if refused == "key":
+        api.key = "another-key-0002"
+    else:
+        api.fail[SYSTEMONE] = refused
+    status = 401 if refused == "key" else refused
+    assert check(cfg, keyed, api) == [Check("relevance.auth", "fail", f"TypeSafe refused the key in TYPESAFE_API_KEY "
+                                                                      f"(HTTP {status}): no comment can be classified")]
+    assert [r.url.path for r in api.requests] == [SYSTEMONE]
+
+
+@pytest.mark.parametrize("failure, why", [
+    (httpx.ConnectError("[Errno 8] nodename nor servname provided"),
+     "jev: POST /v1/systemone: ConnectError: [Errno 8] nodename nor servname provided"),
+    (httpx.ReadTimeout("slow"), "jev: POST /v1/systemone: timeout"),
+    (429, "jev: POST /v1/systemone: HTTP 429"),
+    (529, "jev: POST /v1/systemone: HTTP 529"),
+    (503, "jev: POST /v1/systemone: HTTP 503"),
+])
+def test_check_fails_when_typesafe_cannot_be_reached(cfg, keyed, api, failure, why):
+    api.fail[SYSTEMONE] = failure
+    assert check(cfg, keyed, api) == [
+        Check("relevance.reachable", "fail", f"{why}; the runner does not wait for it: until it answers, comments are "
+                                             "read as with the classifier off")]
+
+
+def test_check_on_a_paused_classifier_says_it_cannot_be_reached_and_sends_nothing(cfg, keyed, api):
+    jev = jev_for(cfg, keyed, api)
+    api.fail[SYSTEMONE] = 529
+    with pytest.raises(RelevanceUnavailable):
+        jev(NOTE)
+    del api.fail[SYSTEMONE]
+    [found] = check_jev(cfg, jev)
     assert found.name == "relevance.reachable" and found.status == "fail"
-    assert "comments are read as with the classifier off" in found.detail
+    assert found.detail.startswith("jev: paused for 60s more: POST /v1/systemone: HTTP 529;")
+    assert len(api.requests) == 1
 
 
-def test_check_warns_when_the_list_of_models_cannot_be_read(cfg, keyed):
-    for answer in (json_response({"data": []}), httpx.Response(200, content=b"<html>")):
-        jev = build_jev(cfg, keyed, transport=httpx.MockTransport(lambda r, a=answer: a))
-        assert check_jev(cfg, jev) == [
-            Check("relevance.auth", "ok", "TYPESAFE_API_KEY accepted"),
-            Check("relevance.model", "warn", "TypeSafe's list of models could not be read: jev-1.14.0 is not checked")]
+@pytest.mark.parametrize("answer, why", [
+    (b"<html>Bad gateway</html>", "the answer is not JSON"),
+    (b'{"model": "jev-1.14.0", "answers": {}}', "the answer has no probability"),
+    (b'{"model": "jev-1.14.0", "answers": {"for_agent": {"noul": "0.9"}}}', "the probability is not a number"),
+    (b'{"model": "jev-1.14.0", "answers": {"for_agent": {"noul": 1.5}}}', "not a probability: 1.5"),
+    (b'{"model": "jev-1.14.0", "answers": {"for_agent": {"noul": NaN}}}', "not a probability: nan"),
+    (httpx.DecodingError("broken gzip"), "the answer could not be read"),
+])
+def test_check_fails_an_answer_the_runner_cannot_use(cfg, keyed, api, answer, why):
+    """What would leave every comment without an answer is a failure, not a key and a model taken."""
+    if isinstance(answer, bytes):
+        api.raw = answer
+    else:
+        api.fail[SYSTEMONE] = answer
+    assert check(cfg, keyed, api) == unusable(why)
 
 
 def test_only_check_asks_typesafe_and_run_never_does(cfg, secrets, keyed, api, monkeypatch):

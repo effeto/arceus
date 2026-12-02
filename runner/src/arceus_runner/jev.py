@@ -16,11 +16,15 @@ relevance.py makes the decision. Plain HTTP through http.ServiceClient (the `jev
   high value means yes. Whom a comment is addressed to is in the criteria, worded alike in the three places: a
   comment to another person by name or @mention is not for the agent even when it is a question or asks to look,
   unless it also asks the agent.
-- Every failure is RelevanceUnavailable, worded by the runner alone: a status code and a fixed phrase. A refusal
-  echoes the request (a 422's `input`), people's comments included, and what an error says goes to events.jsonl and
-  health, which hold no one's words. Only a failure of the service as a whole is an outage (an overload, 5xx, a
-  timeout, a refused key, the pause after one of them: OUTAGE); a request it refuses (4xx) or an answer that cannot
-  be used is that one comment's.
+- Every failure of a call is RelevanceUnavailable, worded by the runner alone: a status code and a fixed phrase. A
+  refusal echoes the request (a 422's `input`), people's comments included, and what an error says goes to
+  events.jsonl and health, which hold no one's words. Only a failure of the service as a whole is an outage (an
+  overload, 5xx, a timeout, a refused key, the pause after one of them: OUTAGE); a request it refuses (4xx) or an
+  answer that cannot be used is that one comment's.
+- `arceus-runner check` asks one question as the runner does, about an invented comment (PROBE: no one's words),
+  with the configured model. Nothing short of a question tells whether TypeSafe takes the model: its list of models
+  names its aliases alone, never the versions it takes, and a question with a model it does not know is refused
+  (HTTP 400, "Unknown model").
 - Every text is sent as UTF-8 can carry it (workspace_run.encodable): half of an emoji, which a tracker's JSON may
   escape on its own and Python keeps as a lone surrogate, becomes U+FFFD. Left in, it would keep the request from
   being encoded at all.
@@ -54,7 +58,6 @@ EARLIER_CHARS = 1000  # each earlier message
 SUMMARY_CHARS = 300
 
 _MODEL = re.compile(MODEL_NAME)
-_VERSION = re.compile(r"-\d+\.\d+\.\d+$")  # jev-1.14.0: taken whether TypeSafe's list names it or not
 OUTAGES = {429: "too many requests", 529: "overloaded"}  # what these statuses mean at TypeSafe
 OUTAGE = (TransientError, ServicePaused, AuthError)    # no answer for any comment: RelevanceUnavailable.outage
 
@@ -162,12 +165,19 @@ class Jev:
 
     def __call__(self, item: Item) -> Answer:
         try:
-            resp = self.client.request("POST", "/v1/systemone", json=self.request(item))
+            return self.ask(item)
         except ServiceError as e:
             why = self._why(e)
             if not isinstance(e, ServicePaused):
                 self.failed = why
             raise RelevanceUnavailable(why, outage=isinstance(e, OUTAGE)) from None
+
+    def ask(self, item: Item) -> Answer:
+        """TypeSafe's answer about `item`. ServiceError, as ServiceClient types it, when TypeSafe gave none: a call
+        words it, and `check` tells a refused key, an outage and a refused question apart by its type.
+        RelevanceUnavailable when nothing could be sent or what came cannot be used."""
+        try:
+            resp = self.client.request("POST", "/v1/systemone", json=self.request(item))
         except UnicodeEncodeError:  # nothing was sent
             raise RelevanceUnavailable("the request could not be encoded", outage=False) from None
         except httpx.HTTPError:
@@ -203,14 +213,6 @@ class Jev:
             return "HTTP 404: not found"
         return f"HTTP {e.status}: the request was refused" if e.status else "the request was refused"
 
-    def models(self) -> list[str]:
-        """The models TypeSafe lists: its aliases, not every version it takes. ValueError: no list in the answer."""
-        data = self.client.get_json("/v1/models")
-        found = data.get("models") if isinstance(data, dict) else None
-        if not isinstance(found, list):
-            raise ValueError("no list of models")
-        return [m["name"] for m in found if isinstance(m, dict) and isinstance(m.get("name"), str)]
-
 
 def jev_client(settings: RelevanceConfig, token: str, http: HttpConfig, transport=None) -> ServiceClient:
     """The `jev` service: no wait longer than `relevance.timeout`, connecting included, since the runner waits for
@@ -227,31 +229,36 @@ def build_jev(cfg: Config, secrets: Secrets, transport=None) -> Jev:
     return Jev(cfg.relevance, agents, jev_client(cfg.relevance, secrets.relevance, cfg.http, transport))
 
 
+# What `check` asks about: a comment nobody wrote, so that no one's words go to TypeSafe for it.
+PROBE = Item("ticket_comment", "CHECK-1", "Add a health check endpoint", "a.person", "LGTM")
+
+
 def check_jev(cfg: Config, jev: Jev) -> list[Check]:
-    """The key is taken and TypeSafe knows the model (`arceus-runner check` only: run_online_checks)."""
+    """The key and the model are taken: one question about PROBE with `relevance.model`, sent as the runner sends one
+    about a comment (`arceus-runner check` only: run_online_checks). A refused question is shown by its status alone:
+    what TypeSafe says of it repeats the request."""
     r = cfg.relevance
     try:
-        names = jev.models()
+        answer = jev.ask(PROBE)
     except AuthError as e:
         return [Check("relevance.auth", "fail", f"TypeSafe refused the key in {r.token_env} (HTTP {e.status}): "
                                                 "no comment can be classified")]
     except (TransientError, ServicePaused) as e:
         return [Check("relevance.reachable", "fail", f"{e}; the runner does not wait for it: until it answers, "
                                                      "comments are read as with the classifier off")]
-    except ServiceError as e:
-        return [Check("relevance.request", "fail", str(e))]
-    except ValueError:
-        return [Check("relevance.auth", "ok", f"{r.token_env} accepted"),
-                Check("relevance.model", "warn", f"TypeSafe's list of models could not be read: {r.model} is not "
-                                                 "checked")]
-    out = [Check("relevance.auth", "ok", f"{r.token_env} accepted")]
-    listed = ", ".join(names) or "none"
-    if r.model in names:
-        out.append(Check("relevance.model", "ok", r.model))
-    elif _VERSION.search(r.model):
-        out.append(Check("relevance.model", "ok", f"{r.model}: a version, taken whether listed or not (TypeSafe "
-                                                  f"lists {listed})"))
-    else:
-        out.append(Check("relevance.model", "fail", f"{r.model!r} is not a model TypeSafe lists ({listed}), nor a "
-                                                    "version such as jev-1.14.0"))
-    return out
+    except ServiceError as e:  # a model TypeSafe does not know is a 400
+        return [Check("relevance.model", "fail", f"TypeSafe refused a question with model {r.model} (HTTP {e.status}): "
+                                                 "no comment can be classified; check relevance.model, a version "
+                                                 "such as jev-1.14.0")]
+    except RelevanceUnavailable as e:
+        return [_unusable(str(e))]
+    if not 0 <= answer.probability <= 1:  # NaN included
+        return [_unusable(f"not a probability: {answer.probability!r}")]
+    said = f" as {answer.model}" if answer.model and answer.model != r.model else ""
+    return [Check("relevance.auth", "ok", f"{r.token_env} accepted"),
+            Check("relevance.model", "ok", f"{r.model} answers{said}")]
+
+
+def _unusable(why: str) -> Check:
+    return Check("relevance.request", "fail", f"TypeSafe's answer cannot be used ({why}): no comment can be "
+                                              "classified")
