@@ -99,6 +99,15 @@ class Dependency:
 
 
 @dataclass(frozen=True)
+class Waiting:
+    """A ticket a queued one waits for (dependencies.py), why it is not ready yet in words a person understands, and
+    the ticket whose link it is: the key of one of its parents, empty when the link is on the ticket itself."""
+    key: str
+    why: str
+    via: str = ""
+
+
+@dataclass(frozen=True)
 class IssueDetails:
     db_id: str
     key: str

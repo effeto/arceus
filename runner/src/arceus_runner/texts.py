@@ -9,15 +9,11 @@ import unicodedata
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from arceus_runner import materials, media
-from arceus_runner.integrations import Comment, IssueDetails, IssueTracker, Repo
+from arceus_runner.integrations import Comment, IssueDetails, IssueTracker, Repo, Waiting
 from arceus_runner.replies import unattributed
 from arceus_runner.times import parse_time
-
-if TYPE_CHECKING:  # dependencies.py words its comment with waiting_comment
-    from arceus_runner.dependencies import Waiting
 
 # Why the engine refused to start a task, by its exit code (engine/SERVER.md).
 CONTINUE = "/continue"  # a comment that starts with this, from someone allowed, resumes a failed task (_continuable)
@@ -359,8 +355,8 @@ def no_change_foot() -> str:
 
 
 def waiting_line(w: Waiting) -> str:
-    """A ticket a queued one waits for, as its comment and the console name it: the key, where the link is when it
-    is a parent's, and why it is not ready."""
+    """A ticket a queued one waits for, as its comment, the console and task_waiting name it: the key, where the link
+    is when it is a parent's, and why it is not ready."""
     return f"{w.key}{f' (linked on the parent {w.via})' if w.via else ''}: {w.why}"
 
 

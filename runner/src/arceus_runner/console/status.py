@@ -20,7 +20,6 @@ from prometheus_client.parser import text_string_to_metric_families
 
 from arceus_runner.config import Config
 from arceus_runner.db import ACTIVE_STATES, RUN_HOLDS, RUN_UNDER_WAY, ReviewStore
-from arceus_runner.dependencies import Waiting
 
 # A pass ends at least every poll interval; this long without one means the loop is stuck in a call.
 STUCK_AFTER = 15 * 60
@@ -105,13 +104,6 @@ def question_line(t, limit: int = 160) -> str:
     return line if len(line) <= limit else line[:limit].rstrip() + "…"
 
 
-def dependency_waits(store: ReviewStore, queue: list[str]) -> dict[str, list[Waiting]]:
-    """Whom each ticket of `queue` (the queue as read now) waits for, as the runner last found it on the ticket's turn
-    (runner_state `waiting`): only tickets it depends on that were not ready, keys and the runner's words alone."""
-    found = store.waiting()
-    return {key: [Waiting(*w) for w in found[key]] for key in queue if key in found}
-
-
 def _task(t, issue_url) -> dict:
     return {"key": t.task_id, "summary": t.summary, "state": t.state, "words": STATE_WORDS.get(t.state, t.state),
             "url": issue_url(t.task_id) if issue_url else "", "since": t.updated_at, "author": t.tag_author,
@@ -151,7 +143,7 @@ def read_store(cfg: Config, issue_url=None) -> dict:
             "review": [_task(t, issue_url) for t in review],
             "failed": [_task(t, issue_url) for t in failed],
             "queue": queue,
-            "waits": {key: [w.key for w in ws] for key, ws in dependency_waits(store, queue).items()},
+            "waits": {key: [w.key for w in ws] for key, ws in store.waiting().items()},
             "runs": [{"kind": r.kind, "n": r.n, "state": r.state, "holds": r.state in RUN_HOLDS,
                       "label": RUN_WORDS[r.kind][0], "doing": RUN_WORDS[r.kind][1], "since": r.started_at or r.created_at,
                       "stop": bool(r.stop_requested), "by": r.requested_by} for r in under_way],

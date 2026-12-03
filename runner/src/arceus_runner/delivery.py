@@ -18,7 +18,6 @@ import hashlib
 import json
 import re
 from collections.abc import Callable
-from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -26,7 +25,7 @@ from arceus_runner import materials, media, platforms
 from arceus_runner.replies import unattributed
 from arceus_runner.config import Config
 from arceus_runner.db import REVIEW_UNDER_WAY, TaskStore, Task, TriggerDecision
-from arceus_runner.dependencies import Dependencies, Waiting
+from arceus_runner.dependencies import Dependencies
 from arceus_runner.engine import Engine, EngineError, Reply
 from arceus_runner.events import EventLog
 from arceus_runner.gitops import HOME_BRANCH, Git, GitError
@@ -40,6 +39,7 @@ from arceus_runner.integrations import (
     IssueDetails,
     IssueTracker,
     Repo,
+    Waiting,
 )
 from arceus_runner.questions import Questions
 from arceus_runner.relevance import Addressing, Relevance
@@ -62,6 +62,7 @@ from arceus_runner.texts import (
     slugify,
     ticket_media_text,
     ticket_pieces,
+    waiting_line,
 )
 
 FAIL_REASONS = {
@@ -118,8 +119,9 @@ class Delivery(Questions, ResearchRuns, Journal):
         self.git = git
         self.now = now
         self._skipped: set[tuple[str, str]] = set()  # (issue key, tag event) not takeable: not tried again
-        # (issue key, tag event) the tracker would not let be read on its turn (a tag history or comments it
-        # refused): passed over until the tracker's next successful poll (retry_unreadable).
+        # (issue key, tag event) its turn did not take for now: the tracker would not let part of it be read (a tag
+        # history, comments, what it depends on), or it waits for tickets it depends on. Passed over until the
+        # tracker's next successful poll (retry_unreadable), then checked again on its turn.
         self._unreadable_now: set[tuple[str, str]] = set()
         # Issue key → (what was refused, the refusal) last said of it (issue_skipped), whichever read met it: the poll,
         # a ticket's turn or a claimed task's start. The same refusal is said once while it lasts: until that read
@@ -129,11 +131,9 @@ class Delivery(Questions, ResearchRuns, Journal):
         self._poll_refused: set[str] = set()
         # Whom a queued ticket waits for, and whether each is ready (dependencies.py): asked on its turn.
         self.dependencies = Dependencies(tracker, store, events, cfg.tracker.bot_user)
-        # (issue key, tag event) its turn found waiting for tickets it depends on: passed over until the tracker's
-        # next successful poll (retry_unreadable), then checked again on its turn.
-        self._waiting_now: set[tuple[str, str]] = set()
         # Issue key → what it waits for as its turn last found it (task_waiting said so): kept until a turn finds it
-        # free or the ticket is let go, so a poll that makes it due again does not make it work to take (waits).
+        # free or the ticket is let go, so a poll that makes it due again does not make it work to take
+        # (has_work_to_take).
         self.waiting: dict[str, tuple[Waiting, ...]] = {}
         self._gone: set[str] = set()  # issue keys the tracker answered 404 for: deleted, never asked for again
         # Claimed tasks set aside (workspace.set_aside) that the last whole poll made due to be read again.
@@ -183,21 +183,19 @@ class Delivery(Questions, ResearchRuns, Journal):
 
     def skipped(self, decision: TriggerDecision) -> bool:
         key = (decision.issue_key, decision.tag_activity_id)
-        return key in self._skipped or key in self._unreadable_now or decision.issue_key in self._poll_refused \
-            or key in self._waiting_now
+        return key in self._skipped or key in self._unreadable_now or decision.issue_key in self._poll_refused
 
-    def waits(self, decision: TriggerDecision) -> bool:
-        """Its turn last found it waiting for tickets it depends on: no work to take for the cleanup and the channel,
-        also once a poll made it due to be checked again, until its turn finds otherwise."""
-        return decision.issue_key in self.waiting
+    def has_work_to_take(self) -> bool:
+        """Whether the queue holds work to take, for the cleanup and the channel: a ticket not passed over (skipped)
+        that its turn did not last find waiting for tickets it depends on. One that waits stays no work to take once
+        a poll made it due to be checked again, until its turn finds otherwise."""
+        return any(not self.skipped(d) and d.issue_key not in self.waiting for d in self.store.accepted_untaken())
 
     def save_waiting(self) -> None:
-        """Whom the queued tickets wait for, as their turns last found it, for the console and the channel
-        (runner_state `waiting`, TaskStore.set_waiting): only tickets still queued, since `waiting` keeps one whose
-        decision left the queue without its turn coming again. Written when it changed."""
-        queued = {d.issue_key for d in self.store.accepted_untaken()}
-        self.store.set_waiting({key: [asdict(w) for w in waiting] for key, waiting in self.waiting.items()
-                                if key in queued})
+        """Whom tickets wait for, as their turns last found it, for the console and the channel (runner_state
+        `waiting`, TaskStore.set_waiting). Written as it is, a ticket whose decision left the queue without its turn
+        coming again included: TaskStore.waiting gives only those still queued. Written when it changed."""
+        self.store.set_waiting(self.waiting)
 
     def retry_unreadable(self, refused: set[str]) -> None:
         """The tracker answered a whole poll: the tickets it would not let be read, and those that wait for tickets
@@ -205,7 +203,6 @@ class Delivery(Questions, ResearchRuns, Journal):
         the workspace is free. `refused`: the tickets this poll itself could not read, which wait for the next one
         without being asked again now."""
         self._unreadable_now.clear()
-        self._waiting_now.clear()
         self._claims_due = set(self.workspace.set_aside)
         self._poll_refused = set(refused)
 
@@ -252,7 +249,7 @@ class Delivery(Questions, ResearchRuns, Journal):
                                              f"{f'by {now.author}' if now and now.author else 'by someone unknown'}")
         if now.author not in c.allowed_users:
             return self._not_taken(decision, f"{now.author} is no longer in allowed_users")
-        if self._waits(decision, details):
+        if self._held_by_dependencies(decision, details):
             return False
         known = self.store.task(details.key)
         taken_over = known is not None and known.people_work
@@ -318,7 +315,7 @@ class Delivery(Questions, ResearchRuns, Journal):
         self.say_unreadable(decision.issue_key, resource, what, error)
         return False
 
-    def _waits(self, decision: TriggerDecision, details: IssueDetails) -> bool:
+    def _held_by_dependencies(self, decision: TriggerDecision, details: IssueDetails) -> bool:
         """Whether the ticket waits for tickets it depends on that are not ready (dependencies.py), or the tracker
         refuses to say: either way the next ticket goes now and this one is checked again after the tracker's next
         successful poll. task_waiting names what it waits for once, and again when that list changes; the ticket is
@@ -332,12 +329,11 @@ class Delivery(Questions, ResearchRuns, Journal):
         if not waiting:
             self.waiting.pop(decision.issue_key, None)
             return False
-        self._waiting_now.add((decision.issue_key, decision.tag_activity_id))
+        self._unreadable_now.add((decision.issue_key, decision.tag_activity_id))
         keys = [w.key for w in waiting]
         if keys != [w.key for w in self.waiting.get(decision.issue_key, ())]:
             self.events.emit("task_waiting", task_id=decision.issue_key, waiting_for=keys,
-                             reason="; ".join(f"{w.key}: {w.why}{f' (linked on {w.via})' if w.via else ''}"
-                                              for w in waiting))
+                             reason="; ".join(waiting_line(w) for w in waiting))
         self.waiting[decision.issue_key] = waiting
         self.dependencies.tell(details, decision.author, waiting)
         return True

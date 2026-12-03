@@ -211,8 +211,7 @@ def gather(cfg: Config, key: str, config_path, now: float | None = None) -> dict
             review=(under_way.n, under_way.state) if under_way and state == "code_review" else None,
             fixes_waiting=taken and state == "code_review" and ex.fixes_waiting(store, key),
             ahead=_ahead(store, cfg) if state == "queued" else "",
-            waits_for="; ".join(waiting_line(w) for w in status.dependency_waits(store, [key]).get(key, []))
-            if state == "queued" else "",
+            waits_for="; ".join(waiting_line(w) for w in store.waiting().get(key, [])) if state == "queued" else "",
             reason=(task.reason or "") if taken else "",
             continue_until=_continue_until(cfg, task) if taken else "")
         why = ex.reason(facts)
@@ -277,7 +276,7 @@ def index(ctx: Ctx) -> Response:
     try:
         issue = links.issue_url(cfg)
         queue = [d.issue_key for d in store.accepted_untaken()]
-        waits = status.dependency_waits(store, queue)
+        waits = store.waiting()
         rows = sorted(store.tasks(), key=lambda t: t.updated_at or "", reverse=True)
         total = len(rows)
         tasks = [{"key": t.task_id, "summary": t.summary, "state": t.state,

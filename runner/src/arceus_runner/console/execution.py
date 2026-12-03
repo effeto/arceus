@@ -111,7 +111,8 @@ def reason(f: Facts) -> dict:
     state = f.state
     if state in ("queued", "run:pending", "review:pending"):
         what = "It" if state == "queued" else "The run" if state.startswith("run:") else "The review"
-        # The runner's own gates, in its order (delivery.maybe_start, code_review, workspace_run.start).
+        # The runner's own gates (delivery.maybe_start, code_review, workspace_run.start), in its order but one: the
+        # tickets a queued one depends on are said ahead of the workspace and the work ahead, which it checks first.
         if f.mode != "live":
             return r("observe", "wait", "Queued, but the runner takes no work",
                      f"The runner is in mode: {f.mode}. {what} starts once it is live.")

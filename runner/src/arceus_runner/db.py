@@ -7,9 +7,11 @@ import fcntl
 import json
 import os
 import sqlite3
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from arceus_runner.integrations import Waiting
 from arceus_runner.schema import MIGRATIONS
 
 # Runner task states. Active ones hold the agent; the rest (needs_input, code_review, security_hold, failed, done,
@@ -380,27 +382,29 @@ class TaskStore(Store):
         row = self.conn.execute("SELECT value FROM runner_state WHERE key = ?", (QUEUE_ORDER,)).fetchone()
         return row[0] if row else None
 
-    def set_waiting(self, waiting: dict[str, list[dict[str, str]]]) -> None:
-        """Whom queued tickets wait for, as their turns last found it (dependencies.py), for the console and the
-        channel: ticket key → each ticket it depends on that is not ready, as {key, why, via}. It replaces what was
-        there; not written again when nothing changed."""
+    def set_waiting(self, waiting: dict[str, Sequence[Waiting]]) -> None:
+        """Whom tickets wait for, as their turns last found it (dependencies.py), for the console and the channel:
+        ticket key → each ticket it depends on that is not ready, its own first, as {key, why, via}. It replaces
+        what was there; not written again when nothing changed."""
+        value = {key: [asdict(w) for w in ws] for key, ws in waiting.items()}
         found = self.state(WAITING)
-        if found is None or found[0] != waiting:
-            self.set_state(WAITING, waiting)
+        if found is None or found[0] != value:
+            self.set_state(WAITING, value)
 
-    def waiting(self) -> dict[str, list[tuple[str, str, str]]]:
-        """What set_waiting last wrote: ticket key → (key, why, via) of each ticket it waits for, its own first. The
-        tickets were queued when it was written; a reader shows it only for those in the queue it reads. Nothing when
-        none was written, and an entry that is not what set_waiting writes is left out."""
+    def waiting(self) -> dict[str, list[Waiting]]:
+        """What set_waiting last wrote, for the tickets queued now (accepted_untaken): ticket key → each ticket it
+        waits for, its own first. A ticket that left the queue or was taken since is not in it, whatever was written
+        of it. Nothing when none was written, and an entry that is not what set_waiting writes is left out."""
         found = self.state(WAITING)
         value = found[0] if found else None
         if not isinstance(value, dict):
             return {}
-        out: dict[str, list[tuple[str, str, str]]] = {}
+        queued = {d.issue_key for d in self.accepted_untaken()}
+        out: dict[str, list[Waiting]] = {}
         for key, items in value.items():
-            rows = [(str(w["key"]), str(w.get("why") or ""), str(w.get("via") or ""))
+            rows = [Waiting(str(w["key"]), str(w.get("why") or ""), str(w.get("via") or ""))
                     for w in (items if isinstance(items, list) else []) if isinstance(w, dict) and w.get("key")]
-            if rows:
+            if rows and key in queued:
                 out[str(key)] = rows
         return out
 

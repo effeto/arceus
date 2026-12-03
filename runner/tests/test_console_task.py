@@ -24,6 +24,7 @@ from arceus_runner.console import execution as ex  # noqa: E402
 from arceus_runner.console import status  # noqa: E402
 from arceus_runner.console.store import ConsoleStore  # noqa: E402
 from arceus_runner.db import ReviewStore  # noqa: E402
+from arceus_runner.integrations import Waiting  # noqa: E402
 from arceus_runner.metrics import Metrics  # noqa: E402
 from tests.test_console_auth import client, console_raw, console_settings, make_admin, signed_in  # noqa: E402
 from tests.test_console_qa import person  # noqa: E402
@@ -645,9 +646,9 @@ def test_a_queued_ticket_names_the_work_that_goes_first(w):
 
 # What the runner last found on the tickets' turns (runner_state `waiting`, delivery.save_waiting): ACME-3 waits for
 # ACME-2 and, through its parent ACME-4's link, for ACME-9; ACME-7 left the queue since.
-WAITS = {"ACME-3": [{"key": "ACME-2", "why": "in code review, not merged yet", "via": ""},
-                    {"key": "ACME-9", "why": "queued for the agent", "via": "ACME-4"}],
-         "ACME-7": [{"key": "ACME-2", "why": "in code review, not merged yet", "via": ""}]}
+WAITS = {"ACME-3": [Waiting("ACME-2", "in code review, not merged yet"),
+                    Waiting("ACME-9", "queued for the agent", "ACME-4")],
+         "ACME-7": [Waiting("ACME-2", "in code review, not merged yet")]}
 WAITS_WORDS = "ACME-2: in code review, not merged yet; ACME-9 (linked on the parent ACME-4): queued for the agent"
 
 

@@ -34,22 +34,20 @@ the tickets say, and nothing of the tickets read reaches the agent.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 
-from arceus_runner.db import Task, TaskStore
+from arceus_runner.db import ACTIVE_STATES, Task, TaskStore
 from arceus_runner.events import EventLog
 from arceus_runner.http import BadRequest, NotFound
-from arceus_runner.integrations import Dependency, IssueDetails, IssueTracker, key_part
+from arceus_runner.integrations import Dependency, IssueDetails, IssueTracker, Waiting, key_part
 from arceus_runner.texts import waiting_comment
 
 DEPTH = 5  # parents read up the chain at most (a subtask of a feature of an epic has two)
 QUEUED = "queued for the agent"
 NOT_THE_AGENTS = "not taken by the agent"
-# Why a ticket is not ready yet, by the state of the agent's task for it (db.py). `done` is ready.
+# Why a ticket is not ready yet, by the state of the agent's task for it (db.py): WORKING in any of ACTIVE_STATES,
+# TASK_WHY in the others. `done` is ready.
+WORKING = "the agent is working on it"
 TASK_WHY = {
-    "claimed": "the agent is working on it",
-    "dispatched": "the agent is working on it",
-    "publishing": "the agent is working on it",
     "code_review": "in code review, not merged yet",
     "needs_input": "the agent is waiting for an answer",
     "security_hold": "held for a security reviewer",
@@ -60,17 +58,8 @@ TASK_WHY = {
 MARK = re.compile(r"\[arceus:waiting:([^\]\s]+)\]")
 
 
-@dataclass(frozen=True)
-class Waiting:
-    """A ticket another one waits for, why it is not ready yet in words a person understands, and the ticket whose
-    link it is: the key of one of its parents, empty when the link is on the ticket itself."""
-    key: str
-    why: str
-    via: str = ""
-
-
 def _why(task: Task) -> str:
-    return TASK_WHY.get(task.state, "not done by the agent yet")
+    return WORKING if task.state in ACTIVE_STATES else TASK_WHY.get(task.state, "not done by the agent yet")
 
 
 def _agents(task: Task | None) -> bool:
@@ -99,13 +88,13 @@ class Dependencies:
     def waiting(self, details: IssueDetails) -> tuple[Waiting, ...]:
         """What the ticket waits for: each ticket it or one of its parents depends on that is not ready, its own
         first. Empty: nothing holds it. Raises BadRequest when the tracker refuses a parent or a ticket it needs."""
-        blockers = self.blockers(details)
+        blockers = self._blockers(details)
         if not blockers:
             return ()
         queued = {d.issue_key for d in self.store.accepted_untaken()}
-        return tuple(w for d, via in blockers if (w := self._waits(d, via, queued)) is not None)
+        return tuple(w for d, via in blockers if (w := self._not_ready(d, via, queued)) is not None)
 
-    def blockers(self, details: IssueDetails) -> list[tuple[Dependency, str]]:
+    def _blockers(self, details: IssueDetails) -> list[tuple[Dependency, str]]:
         """Every ticket it waits for until it is ready, with the ticket whose link it is (a parent's key, empty for
         its own): what it depends on, then what each parent up the chain depends on, each once; never the ticket
         itself or one of its parents."""
@@ -126,7 +115,7 @@ class Dependencies:
                     out.setdefault(d.key, (d, "" if issue.key == details.key else issue.key))
         return list(out.values())
 
-    def _waits(self, d: Dependency, via: str, queued: set[str]) -> Waiting | None:
+    def _not_ready(self, d: Dependency, via: str, queued: set[str]) -> Waiting | None:
         """Why `d` is not ready, or None when it is. The tracker is read only for a ticket the agent had no task of
         its own for and that is not in its queue: whether the agent built it through its subtasks."""
         if d.closed:
