@@ -127,7 +127,7 @@ class Delivery(Questions, ResearchRuns, Journal):
         # Issue keys the tracker's polls could not read since the last whole one: not tried until the next one.
         self._poll_refused: set[str] = set()
         # Whom a queued ticket waits for, and whether each is ready (dependencies.py): asked on its turn.
-        self.dependencies = Dependencies(tracker, store)
+        self.dependencies = Dependencies(tracker, store, events, cfg.tracker.bot_user)
         # (issue key, tag event) its turn found waiting for tickets it depends on: passed over until the tracker's
         # next successful poll (retry_unreadable), then checked again on its turn.
         self._waiting_now: set[tuple[str, str]] = set()
@@ -312,7 +312,8 @@ class Delivery(Questions, ResearchRuns, Journal):
     def _waits(self, decision: TriggerDecision, details: IssueDetails) -> bool:
         """Whether the ticket waits for tickets it depends on that are not ready (dependencies.py), or the tracker
         refuses to say: either way the next ticket goes now and this one is checked again after the tracker's next
-        successful poll. task_waiting names what it waits for once, and again when that list changes."""
+        successful poll. task_waiting names what it waits for once, and again when that list changes; the ticket is
+        told once, and again for one it waits for that it was not told of (Dependencies.tell)."""
         try:
             waiting = self.dependencies.waiting(details)
         except BadRequest as e:
@@ -326,8 +327,10 @@ class Delivery(Questions, ResearchRuns, Journal):
         keys = [w.key for w in waiting]
         if keys != [w.key for w in self.waiting.get(decision.issue_key, ())]:
             self.events.emit("task_waiting", task_id=decision.issue_key, waiting_for=keys,
-                             reason="; ".join(f"{w.key}: {w.why}" for w in waiting))
+                             reason="; ".join(f"{w.key}: {w.why}{f' (linked on {w.via})' if w.via else ''}"
+                                              for w in waiting))
         self.waiting[decision.issue_key] = waiting
+        self.dependencies.tell(details, decision.author, waiting)
         return True
 
     def say_unreadable(self, key: str, resource: str, what: str, error: Exception) -> None:

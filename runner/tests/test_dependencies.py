@@ -17,6 +17,7 @@ from .conftest import json_response
 from .fakes import FakeYouTrack
 from .harness import World
 from .test_delivery import EMPTY_DIFF_WHY
+from .test_loop import World as Observer
 from .test_queue_order import ORDER, PRIORITY, SEVERITY, Cleanup, reads_of, skips, stops
 from .test_queue_order import queue as by_priority
 from .test_review import close
@@ -162,6 +163,11 @@ def said(w: World, key: str) -> list[list[str]]:
     return [e["waiting_for"] for e in w.events_named("task_waiting") if e["task_id"] == key]
 
 
+def told(w: World, n: int) -> list[str]:
+    """The runner's comments on ACME-n that say whom it waits for."""
+    return [t for t in w.bot_comments(f"2-{n}") if "[arceus:waiting:" in t]
+
+
 def in_review(w: World, key: str) -> None:
     """The agent's work on `key` passed review and is published: an open MR, the task in Code Review, the workspace
     free for the next ticket in the same tick."""
@@ -199,8 +205,8 @@ def test_a_ticket_waits_for_the_one_it_depends_on_while_the_next_independent_one
     assert said(w, "ACME-3") == [["ACME-2"]]
     [event] = w.events_named("task_waiting")
     assert event["reason"] == "ACME-2: in code review, not merged yet"
-    # Nothing is recorded for a ticket that waits: no task, no journal entry, no comment, nothing to the engine.
-    assert w.store.task("ACME-3") is None and w.store.count_actions("ACME-3:") == 0 and w.bot_comments("2-3") == []
+    # Nothing is recorded for a ticket that waits but the comment that says so: no task, nothing to the engine.
+    assert w.store.task("ACME-3") is None and w.store.count_actions("ACME-3:") == 1 and len(told(w, 3)) == 1
 
     stops(w, "ACME-4")                                  # the workspace is free: ACME-3 still waits, ACME-5 for it
     assert claimed(w) == ["ACME-1", "ACME-2", "ACME-4"]
@@ -302,6 +308,8 @@ def test_a_subtask_waits_for_what_its_parent_and_the_parent_s_parent_depend_on(w
     w.tick()
     assert claimed(w) == ["ACME-2"]
     assert said(w, "ACME-1") == [["ACME-20", "ACME-21"]]
+    assert w.runner.delivery.waiting["ACME-1"] == (Waiting("ACME-20", NOT_THE_AGENTS, "ACME-11"),
+                                                   Waiting("ACME-21", NOT_THE_AGENTS, "ACME-10"))
     resolve(w, 20)
     stops(w, "ACME-2")
     assert claimed(w) == ["ACME-2"]
@@ -513,3 +521,162 @@ def test_a_ticket_without_links_is_taken_as_before_and_nothing_else_is_read(w):
     assert claimed(w) == ["ACME-1"]
     assert w.events_named("task_waiting") == [] and w.runner.delivery.waiting == {}
     assert {r.url.path for r in w.yt.requests if r.url.path.startswith("/api/issues/ACME-")} == {"/api/issues/ACME-1"}
+
+
+# -- the waiting ticket says so --------------------------------------------------------------------------------------
+
+def refusals(w: World, key: str) -> list[dict]:
+    return [e for e in w.events_named("waiting_comment_refused") if e["task_id"] == key]
+
+
+def test_a_waiting_ticket_is_told_once_while_nothing_changes_and_not_again_after_a_restart(w):
+    queue(w, 1)
+    people(w, 20)
+    w.yt.depend(1, 20)
+    for _ in range(3):
+        w.tick()
+    assert len(told(w, 1)) == 1 and len(said(w, "ACME-1")) == 1
+    assert w.store.action("ACME-1:waiting:ACME-20")[0] == "done"
+    w.restart()                                         # task_waiting is said once more (memory), the comment is not
+    w.tick()
+    w.tick()
+    assert len(said(w, "ACME-1")) == 2 and len(told(w, 1)) == 1
+    assert claimed(w) == [] and w.store.task("ACME-1") is None
+
+
+def test_a_new_ticket_to_wait_for_gets_a_second_comment_that_names_all_it_waits_for(w):
+    queue(w, 1)
+    people(w, 20)
+    people(w, 21)
+    w.yt.depend(1, 20)
+    w.tick()
+    w.yt.depend(1, 21)                                  # someone links another one
+    w.tick()
+    w.tick()
+    first, second = told(w, 1)
+    assert "- ACME-20: not taken by the agent" in first and "ACME-21" not in first
+    assert first.endswith("[arceus:waiting:ACME-20]")
+    assert "- ACME-20: not taken by the agent\n- ACME-21: not taken by the agent\n" in second
+    assert second.endswith("[arceus:waiting:ACME-21]")  # its marker: only the one no earlier comment named
+    w.restart()
+    w.tick()
+    assert len(told(w, 1)) == 2
+
+
+def test_a_ticket_that_becomes_ready_or_a_link_removed_adds_no_comment(w):
+    """Nor one named before that comes back: only a ticket no comment named yet is news."""
+    queue(w, 1)
+    for n in (20, 21):
+        people(w, n)
+        w.yt.depend(1, n)
+    w.tick()
+    assert len(told(w, 1)) == 1
+    resolve(w, 20)
+    w.tick()
+    assert said(w, "ACME-1")[-1] == ["ACME-21"] and len(told(w, 1)) == 1
+    w.yt.issue_fields["2-20"]["State"] = {"name": "To Do"}  # people reopen it
+    w.tick()
+    assert said(w, "ACME-1")[-1] == ["ACME-20", "ACME-21"] and len(told(w, 1)) == 1
+    w.yt.links.remove(("Depend", "ACME-21", "ACME-1"))     # and remove the other link
+    w.tick()
+    assert said(w, "ACME-1")[-1] == ["ACME-20"] and len(told(w, 1)) == 1
+    resolve(w, 20)
+    w.tick()
+    assert claimed(w) == ["ACME-1"] and len(told(w, 1)) == 1
+
+
+def test_the_comment_names_where_each_link_is_and_nothing_the_tickets_say(w):
+    """ACME-1, "Development [ACME-11]", depends on ACME-20 itself and, through its parent's link, on ACME-2. The comment
+    asks whoever queued it, names the parent the link is on, and carries only keys and the runner's own words."""
+    queue(w, 1)
+    queue(w, 2)
+    for n in (11, 20):
+        people(w, n)
+    w.yt.subtask(1, 11)
+    w.yt.depend(1, 20)
+    w.yt.depend(11, 2)
+    for i in w.yt.issues:
+        if i["idReadable"] in ("ACME-2", "ACME-11", "ACME-20"):
+            i.update(summary=f"Secret title of {i['idReadable']}", description=f"Private details of {i['idReadable']}")
+    w.tick()
+    assert claimed(w) == ["ACME-2"]
+    assert w.runner.delivery.waiting["ACME-1"] == (Waiting("ACME-20", NOT_THE_AGENTS),
+                                                   Waiting("ACME-2", QUEUED, "ACME-11"))
+    [event] = w.events_named("task_waiting")
+    assert event["reason"] == f"ACME-20: {NOT_THE_AGENTS}; ACME-2: {QUEUED} (linked on ACME-11)"
+    [text] = told(w, 1)
+    assert text == "\n".join([
+        "@j.doe, the agent cannot start on this ticket yet: it depends on tickets that are not ready.",
+        "",
+        "- ACME-20: not taken by the agent",
+        "- ACME-2 (linked on the parent ACME-11): queued for the agent",
+        "",
+        "The agent takes this ticket by itself once each of them is merged or resolved. To help, get them merged or "
+        "closed; to start it without them, remove the link.",
+        "",
+        "[arceus:waiting:ACME-20:ACME-2]"])
+    assert "Secret" not in text and "Private" not in text
+
+
+def test_a_comment_posted_just_before_a_crash_is_found_by_its_marker_and_not_posted_again(w, monkeypatch):
+    queue(w, 1)
+    people(w, 20)
+    w.yt.depend(1, 20)
+    store = w.store
+    real = store.action_done
+
+    def crash_after_posting(key, *a, **kw):
+        if ":waiting:" in key:
+            raise KeyboardInterrupt("crashed")
+        return real(key, *a, **kw)
+    monkeypatch.setattr(store, "action_done", crash_after_posting)
+    with pytest.raises(KeyboardInterrupt):
+        w.runner.tick()
+    assert len(told(w, 1)) == 1 and store.action("ACME-1:waiting:ACME-20")[0] == "intent"
+    monkeypatch.setattr(store, "action_done", real)  # only this one: undo() would also drop conftest's machine stubs
+    w.clock.advance(600)
+    w.restart()
+    w.tick()                                            # its turn finds the comment: recorded, not posted again
+    assert len(told(w, 1)) == 1 and w.store.action("ACME-1:waiting:ACME-20")[0] == "done"
+    asked = reads_of(w, "/api/issues/2-1/comments")
+    w.tick()                                            # done: the comments are not read for it again
+    assert len(told(w, 1)) == 1 and reads_of(w, "/api/issues/2-1/comments") == asked
+
+
+def test_a_comment_the_tracker_refuses_holds_up_nothing_and_is_posted_on_a_later_turn(w):
+    """The ticket waits either way; the next one is taken in the same pass, and the refusal is said once while it
+    lasts."""
+    queue(w, 1)
+    queue(w, 2)
+    people(w, 20)
+    w.yt.depend(1, 20)
+    refuse = ("POST", "/api/issues/2-1/comments")
+    w.yt.fail_once[refuse] = 400
+    w.tick()
+    assert claimed(w) == ["ACME-2"] and told(w, 1) == []
+    assert len(refusals(w, "ACME-1")) == 1
+    w.yt.fail_once[refuse] = 400
+    stops(w, "ACME-2")                                  # a poll, then its turn: refused again, not said again
+    assert told(w, 1) == [] and len(refusals(w, "ACME-1")) == 1
+    assert w.store.action("ACME-1:waiting:ACME-20")[0] == "intent"
+    w.tick()
+    assert len(told(w, 1)) == 1 and w.store.action("ACME-1:waiting:ACME-20")[0] == "done"
+    w.tick()
+    assert len(told(w, 1)) == 1 and claimed(w) == ["ACME-2"] and w.store.task("ACME-1") is None
+
+
+def test_in_observe_mode_a_ticket_that_waits_is_neither_checked_nor_told(cfg, secrets):
+    """mode: observe has no delivery: no ticket's turn comes, so nothing reads what it depends on or writes to it."""
+    o = Observer(cfg, secrets)
+    try:
+        queue(o, 1)
+        people(o, 20)
+        o.yt.depend(1, 20)
+        for _ in range(2):
+            o.runner.tick()
+            o.clock.advance(600)
+        assert {r.method for r in o.yt.requests} == {"GET"} and o.yt.comments == {}
+        assert o.events_named("task_queued") and o.events_named("task_waiting") == []
+        assert o.store.count_actions("ACME-1:") == 0
+    finally:
+        o.close()

@@ -6,13 +6,18 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from arceus_runner import materials, media
 from arceus_runner.integrations import Comment, IssueDetails, IssueTracker, Repo
 from arceus_runner.replies import unattributed
 from arceus_runner.times import parse_time
+
+if TYPE_CHECKING:  # dependencies.py words its comment with waiting_comment
+    from arceus_runner.dependencies import Waiting
 
 # Why the engine refused to start a task, by its exit code (engine/SERVER.md).
 CONTINUE = "/continue"  # a comment that starts with this, from someone allowed, resumes a failed task (_continuable)
@@ -351,6 +356,17 @@ def no_change_foot() -> str:
             "without a failure, and nothing is published.\n"
             "**If something does need doing,** reply with a comment saying what. The agent continues on the same "
             "branch, and whatever it changes is reviewed before anything is published.")
+
+
+def waiting_comment(who: str, waiting: Sequence[Waiting]) -> str:
+    """What a queued ticket that waits for tickets it depends on is told (dependencies.py), addressed to `who`:
+    each of them with where the link is when it is a parent's and why it is not ready, then what a person can do.
+    Only their keys and the runner's own words: nothing of what those tickets say."""
+    lines = [f"- {w.key}{f' (linked on the parent {w.via})' if w.via else ''}: {w.why}" for w in waiting]
+    return "\n".join([f"{who}, the agent cannot start on this ticket yet: it depends on tickets that are not ready.",
+                      "", *lines, "",
+                      "The agent takes this ticket by itself once each of them is merged or resolved. To help, get "
+                      "them merged or closed; to start it without them, remove the link."])
 
 
 def comments_section(comments: list[Comment]) -> str:
