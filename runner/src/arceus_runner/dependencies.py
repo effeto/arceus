@@ -11,9 +11,13 @@ it). What is read and decided:
   hold that subtask. Each once, its own first, in the tracker's order.
 - **When one is ready.** The tracker counts it as resolved; or the agent's task for it is done (its merge requests
   merged, it ended with nothing to change, a research answered); or, for a ticket the agent had no task of its own
-  for, a feature it built through subtasks: at least one of its subtasks has an agent task, every such task is done,
-  and none of its subtasks still waits in the agent's queue. A feature in testing after its Development subtask was
-  merged is ready: its code is in. A task of people's merge requests the runner only reviewed is no agent's work.
+  for, a feature it built through subtasks: at least one of its subtasks has an agent task, every such task is done
+  or its subtask resolved, and no open subtask still waits in the agent's queue. A feature in testing after its
+  Development subtask was merged is ready: its code is in. A task of people's merge requests the runner only reviewed
+  is no agent's work.
+- **The agent's queue** is the tickets queued for it (accepted_untaken) but those the runner let go for good on their
+  turn (Delivery.let_go: no longer queued, the tag's author no longer allowed, the ticket gone): such a one is not
+  "queued for the agent" any more, though its decision stays on record, and is judged like any other ticket.
 - **Otherwise it waits**, with a reason in the runner's own words (Waiting): the agent works on it, it is in code
   review, waits for an answer, failed, stopped, is queued, or is not the agent's at all. Only the runner's records and
   what the tracker says decide it; nothing is asked of a model.
@@ -22,9 +26,11 @@ it). What is read and decided:
   ("not sure, not taken"). Errors of the service itself go up as for every other read.
 - **What the ticket is told** (Dependencies.tell, on the turn that found it waiting): one comment when it first
   waits, whom it waits for, where the link is when it is a parent's, and what a person can do; another only for a
-  ticket no earlier comment named. Journaled per ticket named, with a marker in the comment that first names it, so
-  neither a restart nor a crash between posting and recording says it twice. A comment the tracker refuses does not
-  hold the queue: the ticket waits either way and is told on its next turn.
+  ticket no earlier comment of the same queueing named. Each queueing (tag event) is told anew, like a rejected tag
+  (Questions.notice_rejected): a ticket untagged and queued again is told again, addressed to whoever queued it now.
+  Journaled per queueing and ticket named, with a marker in the comment that first names it, so neither a restart
+  nor a crash between posting and recording says it twice. A comment the tracker refuses does not hold the queue:
+  the ticket waits either way and is told on its next turn.
 
 Only the IssueTracker protocol and the store: a tracker that does not read links gives no dependencies, and nothing
 waits. That comment is the only write here; it carries the tickets' keys and the runner's own words, nothing of what
@@ -34,11 +40,12 @@ the tickets say, and nothing of the tickets read reaches the agent.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
-from arceus_runner.db import ACTIVE_STATES, Task, TaskStore
+from arceus_runner.db import ACTIVE_STATES, Task, TaskStore, TriggerDecision, Waiting
 from arceus_runner.events import EventLog
 from arceus_runner.http import BadRequest, NotFound
-from arceus_runner.integrations import Dependency, IssueDetails, IssueTracker, Waiting, key_part
+from arceus_runner.integrations import Dependency, IssueDetails, IssueTracker, key_part
 from arceus_runner.texts import waiting_comment
 
 DEPTH = 5  # parents read up the chain at most (a subtask of a feature of an epic has two)
@@ -54,7 +61,8 @@ TASK_WHY = {
     "failed": "the agent failed it",
     "stopped": "stopped before it was merged",
 }
-# The marker of the runner's comment on a waiting ticket: the keys (key_part) of the tickets it named first.
+# The marker of the runner's comment on a waiting ticket: the queueing's tag event, then the keys of the tickets it
+# named first (each key_part, `:` between them).
 MARK = re.compile(r"\[arceus:waiting:([^\]\s]+)\]")
 
 
@@ -68,7 +76,7 @@ def _agents(task: Task | None) -> bool:
 
 
 def _part(key: str) -> str:
-    """A ticket's key as one part of a journal key or a marker, both separated by `:`."""
+    """A ticket's key or a tag event as one part of a journal key or a marker, both separated by `:`."""
     return key_part(key, keep_dash=True)
 
 
@@ -81,17 +89,19 @@ class Dependencies:
         self.store = store
         self.events = events
         self.bot = bot  # the tracker login the runner writes as: its own comments are found by it
-        # Issue key → the tracker's refusal of its comment last said (waiting_comment_refused): said once while the
-        # same refusal lasts.
+        # Issue key → the tracker's refusal of its comment last said (task_waiting_comment_refused): said once while
+        # the same refusal lasts.
         self._refused: dict[str, str] = {}
 
-    def waiting(self, details: IssueDetails) -> tuple[Waiting, ...]:
+    def waiting(self, details: IssueDetails, let_go: Callable[[TriggerDecision], bool]) -> tuple[Waiting, ...]:
         """What the ticket waits for: each ticket it or one of its parents depends on that is not ready, its own
-        first. Empty: nothing holds it. Raises BadRequest when the tracker refuses a parent or a ticket it needs."""
+        first. Empty: nothing holds it. `let_go`: whether the runner let a queued decision go for good (Delivery), so
+        that ticket is not in the agent's queue. Raises BadRequest when the tracker refuses a parent or a ticket it
+        needs."""
         blockers = self._blockers(details)
         if not blockers:
             return ()
-        queued = {d.issue_key for d in self.store.accepted_untaken()}
+        queued = {d.issue_key for d in self.store.accepted_untaken() if not let_go(d)}
         return tuple(w for d, via in blockers if (w := self._not_ready(d, via, queued)) is not None)
 
     def _blockers(self, details: IssueDetails) -> list[tuple[Dependency, str]]:
@@ -134,61 +144,69 @@ class Dependencies:
 
     def _subtasks(self, issue: IssueDetails, queued: set[str]) -> str | None:
         """None when the agent built the ticket through its subtasks: one of them at least has an agent task, every
-        such task is done, and none of them waits in the agent's queue. Else why not, by the first that is not."""
+        such task is done or its subtask resolved, and no open subtask waits in the agent's queue. Else why not, by
+        the first that is not. A resolved subtask is done whatever became of the agent's task on it: people finished
+        it."""
         built = False
-        for key in issue.subtasks:
-            if key in queued:
-                return f"its subtask {key}: {QUEUED}"
-            task = self.store.task(key)
+        for sub in issue.subtasks:
+            if not sub.closed and sub.key in queued:
+                return f"its subtask {sub.key}: {QUEUED}"
+            task = self.store.task(sub.key)
             if _agents(task):
-                if task.state != "done":
-                    return f"its subtask {key}: {_why(task)}"
+                if task.state != "done" and not sub.closed:
+                    return f"its subtask {sub.key}: {_why(task)}"
                 built = True
         return None if built else NOT_THE_AGENTS
 
-    def tell(self, details: IssueDetails, author: str, waiting: tuple[Waiting, ...]) -> None:
-        """Say on the ticket whom it waits for (texts.waiting_comment), addressed to `author`, who queued it: once
-        when its turn first finds it waiting, and again only when it waits for a ticket no earlier comment named,
-        then with all it waits for; a ticket that becomes ready or a link removed says nothing. One journal entry
-        per ticket named, `<ticket>:waiting:<named>`, recorded before the comment and done after it; the comment
-        that first names a ticket carries its key in its marker, so the turn after a crash in between finds it
-        among the bot's comments instead of posting again (retry_pending redoes no entry of a ticket with no task).
-        A refusal of the tracker (BadRequest, or a 404 for the ticket) is said once while it lasts and tried again
-        on the ticket's next turn, which waits either way; an unwell tracker raises, as every read on the turn."""
-        entries = {w.key: f"{details.key}:waiting:{_part(w.key)}" for w in waiting}
+    def tell(self, details: IssueDetails, author: str, tag_event: str, waiting: tuple[Waiting, ...]) -> None:
+        """Say on the ticket whom it waits for (texts.waiting_comment), addressed to `author`, who queued it with
+        `tag_event`: once when a turn of that queueing first finds it waiting, and again only when it waits for a
+        ticket no earlier comment of that queueing named, then with all it waits for; a ticket that becomes ready or
+        a link removed says nothing. A ticket queued again (another tag event) is told anew. One journal entry per
+        queueing and ticket named, `<ticket>:waiting:<tag event>:<named>`, recorded before the comment and done after
+        it; the comment that first names a ticket carries the tag event and its key in its marker, so the turn after a
+        crash in between finds it among the bot's comments instead of posting again, and never takes an earlier
+        queueing's comment for it (retry_pending redoes no entry of a ticket with no task). A refusal of the tracker
+        (BadRequest, or a 404 for the ticket) is said once while it lasts and tried again on the ticket's next turn,
+        which waits either way; an unwell tracker raises, as every read on the turn."""
+        tag = _part(tag_event)
+        entries = {w.key: f"{details.key}:waiting:{tag}:{_part(w.key)}" for w in waiting}
         acts = {key: self.store.action(entry) for key, entry in entries.items()}
         new = [key for key, act in acts.items() if not act or act[0] != "done"]
         if not new:
             return
         try:
             if any(acts[key] for key in new):  # recorded, not done: the comment may be there from before a crash
-                new = self._unposted(details, entries, new)
+                new = self._unposted(details, tag, entries, new)
             if new:
-                self._post(details, author, waiting, entries, new)
+                self._post(details, author, tag, waiting, entries, new)
         except (NotFound, BadRequest) as e:
             if self._refused.get(details.key) != str(e):
                 self._refused[details.key] = str(e)
-                self.events.emit("waiting_comment_refused", task_id=details.key, reason=str(e)[:300])
+                self.events.emit("task_waiting_comment_refused", task_id=details.key, reason=str(e)[:300])
             return
         self._refused.pop(details.key, None)
 
-    def _unposted(self, details: IssueDetails, entries: dict[str, str], new: list[str]) -> list[str]:
-        """Of `new`, the tickets no comment of the bot's names in its marker; those it names are recorded done."""
-        named = {part for c in self.tracker.comments(details.db_id) if c.author == self.bot
-                 for m in MARK.finditer(c.text) for part in m.group(1).split(":")}
+    def _unposted(self, details: IssueDetails, tag: str, entries: dict[str, str], new: list[str]) -> list[str]:
+        """Of `new`, the tickets no comment of the bot's for this queueing (`tag`, its marker's first part) names in
+        its marker; those it names are recorded done."""
+        marks = [m.group(1).split(":") for c in self.tracker.comments(details.db_id) if c.author == self.bot
+                 for m in MARK.finditer(c.text)]
+        named = {part for parts in marks if parts[0] == tag for part in parts[1:]}
         posted = [key for key in new if _part(key) in named]
         with self.store.transaction():
             for key in posted:
                 self.store.action_done(entries[key])
         return [key for key in new if key not in posted]
 
-    def _post(self, details: IssueDetails, author: str, waiting: tuple[Waiting, ...], entries: dict[str, str],
-              new: list[str]) -> None:
-        """The comment with every ticket it waits for, its marker naming those no earlier comment did (`new`)."""
+    def _post(self, details: IssueDetails, author: str, tag: str, waiting: tuple[Waiting, ...],
+              entries: dict[str, str], new: list[str]) -> None:
+        """The comment with every ticket it waits for, its marker naming the queueing (`tag`) and the tickets no
+        earlier comment of it did (`new`)."""
         with self.store.transaction():
             for key in new:
                 self.store.action_intent(entries[key], details.key, "waiting")
-        marker = f"[arceus:waiting:{':'.join(_part(key) for key in new)}]"
+        marker = f"[arceus:waiting:{tag}:{':'.join(_part(key) for key in new)}]"
         self.tracker.add_comment(details.db_id,
                                  f"{waiting_comment(self.tracker.mention(author), waiting)}\n\n{marker}")
         with self.store.transaction():

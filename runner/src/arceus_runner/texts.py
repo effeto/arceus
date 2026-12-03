@@ -11,7 +11,8 @@ from datetime import datetime
 from pathlib import Path
 
 from arceus_runner import materials, media
-from arceus_runner.integrations import Comment, IssueDetails, IssueTracker, Repo, Waiting
+from arceus_runner.db import Waiting
+from arceus_runner.integrations import Comment, IssueDetails, IssueTracker, Repo
 from arceus_runner.replies import unattributed
 from arceus_runner.times import parse_time
 

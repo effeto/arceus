@@ -206,7 +206,7 @@ class YouTrackIssue:
     parent: str = ""  # the issue this one is a subtask of
     resolved: bool = False  # YouTrack set `resolved`: the issue is in a state its project marks as resolved
     depends_on: tuple[Dependency, ...] = ()  # its Depend INWARD issues, each resolved or not
-    subtasks: tuple[str, ...] = ()  # its Subtask OUTWARD issues, by key
+    subtasks: tuple[Dependency, ...] = ()  # its Subtask OUTWARD issues, each resolved or not
 
 
 def _value_names(value: object) -> list[str]:
@@ -245,7 +245,8 @@ class YouTrackWriter(YouTrack):
                              fields, writers, parents[0] if parents else "", data.get("resolved") is not None,
                              depends_on=tuple(Dependency(i["idReadable"], i.get("resolved") is not None)
                                               for i in linked(links, DEPEND, "INWARD")),
-                             subtasks=tuple(i["idReadable"] for i in linked(links, SUBTASK, "OUTWARD")))
+                             subtasks=tuple(Dependency(i["idReadable"], i.get("resolved") is not None)
+                                            for i in linked(links, SUBTASK, "OUTWARD")))
 
     def comments(self, issue_id: str) -> list[Comment]:
         fields = "id,text,created,author(login),deleted"
@@ -464,7 +465,7 @@ def youtrack_client(cfg: YouTrackConfig, token: str, http: HttpConfig, transport
 
 def check_youtrack(c: YouTrackConfig, yt: YouTrack) -> list[Check]:
     """Every mistake in the section on its own line: the token, the bot, the project, its states and tags, and the
-    link type a ticket's dependencies are read by."""
+    link types a ticket's dependencies and subtasks are read by."""
     out: list[Check] = []
     try:
         me = yt.me()
@@ -541,7 +542,7 @@ def check_youtrack(c: YouTrackConfig, yt: YouTrack) -> list[Check]:
                              f"set when a ticket is {step}; create them in YouTrack"))
         else:
             out.append(Check(f"youtrack.tags_on.{step}", "ok", ", ".join(names)))
-    out.append(_depend_check(yt))
+    out += _link_checks(yt)
     return out
 
 
@@ -558,24 +559,37 @@ def _queue_order_check(name: str, field: dict | None, known: list[str]) -> Check
     return Check(check, "ok", f"first {' > '.join(names)}, then tickets with no {name}")
 
 
-def _depend_check(yt: YouTrack) -> Check:
-    """YouTrack's link type for "depends on", directed, under the name it ships with: without it the runner reads no
-    dependencies between tickets. Only a warning: everything else works without it."""
-    check = "youtrack.links.depend"
+# The link types `check` looks for: its line, the type, which way it reads, what the runner reads by it, and what is
+# lost without it.
+LINK_CHECKS = (
+    ("youtrack.links.depend", DEPEND, "which ticket depends on which", "dependencies between tickets",
+     "a ticket is taken without waiting for those it depends on"),
+    ("youtrack.links.subtask", SUBTASK, "which ticket is a subtask of which", "a feature's subtasks",
+     "a feature the agent built through its subtasks counts as ready only once it is resolved"),
+)
+
+
+def _link_checks(yt: YouTrack) -> list[Check]:
+    """YouTrack's link types for "depends on" and for subtasks, directed, under the names it ships them with, from one
+    read of the link types. Without Depend the runner reads no dependencies between tickets; without Subtask no
+    feature's subtasks (a ticket's parent is read without it). Only warnings: everything else works without them."""
     try:
         types = yt.link_types()
     except ServiceError as e:
-        return Check(check, "warn", f"cannot read the link types ({e}), so it is not known whether dependencies "
-                                    "between tickets are read")
-    if DEPEND not in types:
-        return Check(check, "warn", f"no link type {DEPEND!r}, so dependencies between tickets are not read and a "
-                                    "ticket is taken without waiting for those it depends on; YouTrack ships it under "
-                                    "this name, so give a renamed one its name back. Link types: "
+        return [Check(check, "warn", f"cannot read the link types ({e}), so it is not known whether {what} are read")
+                for check, _, _, what, _ in LINK_CHECKS]
+    return [_link_check(types, *link) for link in LINK_CHECKS]
+
+
+def _link_check(types: dict[str, bool], check: str, name: str, way: str, what: str, lost: str) -> Check:
+    if name not in types:
+        return Check(check, "warn", f"no link type {name!r}, so {what} are not read and {lost}; YouTrack ships it "
+                                    "under this name, so give a renamed one its name back. Link types: "
                                     f"{', '.join(sorted(types))}")
-    if not types[DEPEND]:
-        return Check(check, "warn", f"link type {DEPEND!r} is not directed, so it does not say which ticket depends "
-                                    "on which and dependencies between tickets are not read")
-    return Check(check, "ok", DEPEND)
+    if not types[name]:
+        return Check(check, "warn", f"link type {name!r} is not directed, so it does not say {way} and {what} are "
+                                    "not read")
+    return Check(check, "ok", name)
 
 
 def _build(cfg: YouTrackConfig, token: str, http: HttpConfig, transport=None) -> YouTrackTracker:

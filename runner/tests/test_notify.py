@@ -13,10 +13,9 @@ import pytest
 from arceus_runner import notify, outbox
 from arceus_runner.checks import Check
 from arceus_runner.config import Config
-from arceus_runner.db import ReviewStore as TaskStore
+from arceus_runner.db import ReviewStore as TaskStore, Waiting
 from arceus_runner.dependencies import NOT_THE_AGENTS
 from arceus_runner.events import EventLog
-from arceus_runner.integrations import Waiting
 from arceus_runner.notify import Notifier, Sender, clip_sentences
 from arceus_runner.slack import Webhook
 
@@ -867,7 +866,7 @@ def test_the_daily_status_goes_once_a_working_day(tmp_path):
 def waits(store: TaskStore, *keys: str) -> None:
     """The runner's last look found each of `keys` waiting for ACME-9, a ticket people work on (runner_state
     `waiting`, as delivery.save_waiting writes it)."""
-    store.set_waiting({key: [Waiting("ACME-9", NOT_THE_AGENTS)] for key in keys})
+    store.set_dependency_waits({key: [Waiting("ACME-9", NOT_THE_AGENTS)] for key in keys})
 
 
 def test_the_daily_status_counts_the_queued_tickets_that_wait_for_others(tmp_path):
@@ -1102,12 +1101,12 @@ def test_in_the_loop_a_ticket_that_waits_for_others_makes_one_idle_notice_that_s
         w.now += timedelta(minutes=10)
         w.tick()
         assert w.runner.situation() == "idle"
-    assert w.store.waiting() == {"ACME-1": [Waiting("ACME-20", NOT_THE_AGENTS)]}
+    assert w.store.dependency_waits() == {"ACME-1": [Waiting("ACME-20", NOT_THE_AGENTS)]}
     [idle] = [x for x in drain(w) if "💤" in x]
     assert idle.startswith("💤 Nothing to take: 1 queued ticket(s) wait for tickets they depend on")
     w.yt.depend(1, 21)                                  # someone links another one
     for _ in range(3):
         w.now += timedelta(minutes=10)
         w.tick()
-    assert w.runner.situation() == "idle" and len(w.store.waiting()["ACME-1"]) == 2
+    assert w.runner.situation() == "idle" and len(w.store.dependency_waits()["ACME-1"]) == 2
     assert [x for x in drain(w) if "💤" in x] == []

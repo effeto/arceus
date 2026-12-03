@@ -16,8 +16,7 @@ from starlette.testclient import TestClient  # noqa: E402
 
 from arceus_runner.console import status  # noqa: E402
 from arceus_runner.console.web import create_app  # noqa: E402
-from arceus_runner.db import ReviewStore  # noqa: E402
-from arceus_runner.integrations import Waiting  # noqa: E402
+from arceus_runner.db import ReviewStore, Waiting  # noqa: E402
 from arceus_runner.metrics import Metrics  # noqa: E402
 from tests.test_console_auth import console_raw, console_settings, make_admin, post, register, signed_in, user_id  # noqa: E402
 
@@ -172,9 +171,9 @@ def test_a_queued_ticket_that_waits_is_marked_on_the_tile_and_a_queue_that_all_w
     s = ReviewStore(world.db)
     s.record_trigger("ACME-3", "tag-3", "ivan", True, 1)
     s.record_trigger("ACME-5", "tag-5", "ivan", True, 2)
-    s.set_waiting({"ACME-3": [Waiting("ACME-2", "in code review, not merged yet"),
-                              Waiting("ACME-9", "queued for the agent", "ACME-4")],
-                   "ACME-7": [Waiting("ACME-2", "in code review, not merged yet")]})
+    s.set_dependency_waits({"ACME-3": [Waiting("ACME-2", "in code review, not merged yet"),
+                                       Waiting("ACME-9", "queued for the agent", "ACME-4")],
+                            "ACME-7": [Waiting("ACME-2", "in code review, not merged yet")]})
     s.close()
     page = home(world)
     assert ('<a href="/tasks/ACME-3/">ACME-3</a> (waits for ACME-2, ACME-9), <a href="/tasks/ACME-5/">ACME-5</a>'
@@ -182,8 +181,8 @@ def test_a_queued_ticket_that_waits_is_marked_on_the_tile_and_a_queue_that_all_w
     assert "2 queued: the next one starts on the runner&#39;s next pass" in page
     assert "not merged yet" not in page and "ACME-7" not in page  # only keys, and only of tickets still queued
     s = ReviewStore(world.db)
-    s.set_waiting({"ACME-3": [Waiting("ACME-2", "in code review, not merged yet")],
-                   "ACME-5": [Waiting("ACME-3", "queued for the agent")]})
+    s.set_dependency_waits({"ACME-3": [Waiting("ACME-2", "in code review, not merged yet")],
+                            "ACME-5": [Waiting("ACME-3", "queued for the agent")]})
     s.close()
     page = home(world)
     assert "2 queued, each waiting for tickets it depends on" in page and "next pass" not in page

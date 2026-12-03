@@ -23,8 +23,7 @@ from prometheus_client import generate_latest  # noqa: E402
 from arceus_runner.console import execution as ex  # noqa: E402
 from arceus_runner.console import status  # noqa: E402
 from arceus_runner.console.store import ConsoleStore  # noqa: E402
-from arceus_runner.db import ReviewStore  # noqa: E402
-from arceus_runner.integrations import Waiting  # noqa: E402
+from arceus_runner.db import ReviewStore, Waiting  # noqa: E402
 from arceus_runner.metrics import Metrics  # noqa: E402
 from tests.test_console_auth import client, console_raw, console_settings, make_admin, signed_in  # noqa: E402
 from tests.test_console_qa import person  # noqa: E402
@@ -657,7 +656,7 @@ def test_a_queued_ticket_that_waits_for_tickets_it_depends_on_says_for_which_and
     ticket after it in the queue is not shown as behind it."""
     w.store.record_trigger("ACME-3", "tag-3", "ivan", True, 1)
     w.store.record_trigger("ACME-5", "tag-5", "ivan", True, 2)
-    w.store.set_waiting(WAITS)
+    w.store.set_dependency_waits(WAITS)
     html = page(w, "/tasks/ACME-3/")
     assert 'data-reason="dependencies"' in html and "Queued: waiting for tickets it depends on" in html
     assert f"On its last turn these were not ready: {WAITS_WORDS}." in text_of(html)
@@ -667,14 +666,14 @@ def test_a_queued_ticket_that_waits_for_tickets_it_depends_on_says_for_which_and
     assert 'data-reason="dependencies"' in page(w, "/tasks/ACME-3/")
     assert 'data-reason="workspace"' in page(w, "/tasks/ACME-5/")
     page(w, "/tasks/ACME-7/", 404)                       # neither queued nor taken: what was written of it is not shown
-    w.store.set_waiting({})                              # a restarted runner knows nothing yet
+    w.store.set_dependency_waits({})                     # a restarted runner knows nothing yet
     assert 'data-reason="workspace"' in page(w, "/tasks/ACME-3/")
 
 
 def test_the_queue_marks_a_ticket_that_waits_and_names_whom_it_waits_for(w):
     w.store.record_trigger("ACME-3", "tag-3", "ivan", True, 1)
     w.store.record_trigger("ACME-5", "tag-5", "ivan", True, 2)
-    w.store.set_waiting(WAITS)
+    w.store.set_dependency_waits(WAITS)
     html = page(w, "/tasks/")
     rows = {re.search(r'href="/tasks/([A-Z0-9-]+)/"', row).group(1): row
             for row in re.findall(r"<li>.*?</li>", html.split("<h2>Queued</h2>")[1].split("<h2>Taken</h2>")[0])}

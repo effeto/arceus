@@ -93,18 +93,10 @@ class Trigger:
 
 @dataclass(frozen=True)
 class Dependency:
-    """A ticket another one depends on, as the tracker links them: it is to be ready first."""
+    """A ticket linked to another one, as the tracker links them: one it depends on (to be ready first), or one of
+    its subtasks."""
     key: str      # what people call it: PRJ-123
     closed: bool  # the tracker counts it as resolved (YouTrack: `resolved` is set), whatever its state
-
-
-@dataclass(frozen=True)
-class Waiting:
-    """A ticket a queued one waits for (dependencies.py), why it is not ready yet in words a person understands, and
-    the ticket whose link it is: the key of one of its parents, empty when the link is on the ticket itself."""
-    key: str
-    why: str
-    via: str = ""
 
 
 @dataclass(frozen=True)
@@ -118,7 +110,7 @@ class IssueDetails:
     parent: str = ""                # the key of the ticket this one is a subtask of ("" when none)
     closed: bool = False            # the tracker counts it as resolved (YouTrack: `resolved` is set), whatever its state
     depends_on: tuple[Dependency, ...] = ()  # the tickets this one depends on, in the tracker's order
-    subtasks: tuple[str, ...] = ()           # the keys of its subtasks, in the tracker's order
+    subtasks: tuple[Dependency, ...] = ()    # its subtasks, in the tracker's order
 
 
 @dataclass(frozen=True)

@@ -710,7 +710,7 @@ class Notifier:
     def queued(self) -> tuple[int, int]:
         """How many tickets are queued, and how many of them wait for tickets they depend on, as their turns last
         found it (runner_state `waiting`, which the runner writes before it tells the channel)."""
-        return len(self.store.accepted_untaken()), len(self.store.waiting())
+        return len(self.store.accepted_untaken()), len(self.store.dependency_waits())
 
     def offer(self) -> str:
         return ("What the agent can take:\n" + "\n".join(f"• {line}" for line in self.can_do())

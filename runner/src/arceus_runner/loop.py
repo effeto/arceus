@@ -184,7 +184,7 @@ class Runner:
             events.emit("queue_order_reset", fields=cfg.tracker.queue_order)
         # Whom queued tickets wait for is known again only once their turns come: what the last process wrote is
         # dropped, so the console and the channel do not show it as now.
-        store.set_waiting({})
+        store.set_dependency_waits({})
 
     # -- health -------------------------------------------------------------
 

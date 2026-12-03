@@ -143,7 +143,7 @@ def read_store(cfg: Config, issue_url=None) -> dict:
             "review": [_task(t, issue_url) for t in review],
             "failed": [_task(t, issue_url) for t in failed],
             "queue": queue,
-            "waits": {key: [w.key for w in ws] for key, ws in store.waiting().items()},
+            "waits": {key: [w.key for w in ws] for key, ws in store.dependency_waits().items()},
             "runs": [{"kind": r.kind, "n": r.n, "state": r.state, "holds": r.state in RUN_HOLDS,
                       "label": RUN_WORDS[r.kind][0], "doing": RUN_WORDS[r.kind][1], "since": r.started_at or r.created_at,
                       "stop": bool(r.stop_requested), "by": r.requested_by} for r in under_way],
