@@ -18,6 +18,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -189,6 +190,14 @@ class Delivery(Questions, ResearchRuns, Journal):
         """Its turn last found it waiting for tickets it depends on: no work to take for the cleanup and the channel,
         also once a poll made it due to be checked again, until its turn finds otherwise."""
         return decision.issue_key in self.waiting
+
+    def save_waiting(self) -> None:
+        """Whom the queued tickets wait for, as their turns last found it, for the console and the channel
+        (runner_state `waiting`, TaskStore.set_waiting): only tickets still queued, since `waiting` keeps one whose
+        decision left the queue without its turn coming again. Written when it changed."""
+        queued = {d.issue_key for d in self.store.accepted_untaken()}
+        self.store.set_waiting({key: [asdict(w) for w in waiting] for key, waiting in self.waiting.items()
+                                if key in queued})
 
     def retry_unreadable(self, refused: set[str]) -> None:
         """The tracker answered a whole poll: the tickets it would not let be read, and those that wait for tickets

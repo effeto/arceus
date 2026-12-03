@@ -8,6 +8,7 @@ from datetime import timedelta
 import httpx
 import pytest
 
+from arceus_runner.db import TaskStore
 from arceus_runner.dependencies import NOT_THE_AGENTS, QUEUED, Waiting
 from arceus_runner.http import TransientError
 from arceus_runner.integrations import Dependency, IssueTracker, build_tracker
@@ -680,3 +681,69 @@ def test_in_observe_mode_a_ticket_that_waits_is_neither_checked_nor_told(cfg, se
         assert o.store.count_actions("ACME-1:") == 0
     finally:
         o.close()
+
+
+# -- what the console and the channel read ----------------------------------------------------------------------------
+
+def stored(w: World) -> dict:
+    """Whom queued tickets wait for, as the runner last wrote it for the console and the channel."""
+    return w.store.state("waiting")[0]
+
+
+def test_the_runner_writes_whom_queued_tickets_wait_for_when_that_changes_and_only_then(w, monkeypatch):
+    """runner_state `waiting`: written when a ticket's turn finds it waiting, when a ticket it waits for is linked or
+    becomes ready, and when it leaves the queue or is taken; a pass that finds the same writes nothing, and a restart
+    starts from nothing known rather than from what the last process found."""
+    writes: list[dict] = []
+    real = TaskStore.set_state
+
+    def counted(self, key, value):
+        if key == "waiting":
+            writes.append(value)
+        return real(self, key, value)
+    monkeypatch.setattr(TaskStore, "set_state", counted)
+    for n in (1, 2, 3):
+        queue(w, n)
+    people(w, 20)
+    people(w, 21)
+    w.yt.depend(1, 20)
+    w.yt.depend(3, 20)
+    on_20 = {"key": "ACME-20", "why": NOT_THE_AGENTS, "via": ""}
+    on_21 = {"key": "ACME-21", "why": NOT_THE_AGENTS, "via": ""}
+    w.tick()                                            # ACME-1 waits, ACME-2 is taken; ACME-3's turn has not come
+    assert claimed(w) == ["ACME-2"] and stored(w) == {"ACME-1": [on_20]}
+    assert w.store.waiting() == {"ACME-1": [("ACME-20", NOT_THE_AGENTS, "")]}
+    stops(w, "ACME-2")
+    assert stored(w) == {"ACME-1": [on_20], "ACME-3": [on_20]}
+    before = len(writes)
+    w.tick()                                            # polls, and turns that find the same: nothing written
+    w.tick()
+    assert len(writes) == before and stored(w) == {"ACME-1": [on_20], "ACME-3": [on_20]}
+
+    w.yt.depend(1, 21)                                  # someone links another one
+    w.tick()
+    assert stored(w) == {"ACME-1": [on_20, on_21], "ACME-3": [on_20]} and len(writes) == before + 1
+
+    # Someone not on the list tags ACME-3 again: it leaves the queue without its turn coming again. The runner's
+    # memory may still hold it; what the console reads does not.
+    w.yt.activities["2-3"].append({"id": "x3", "timestamp": 10 ** 6, "author": {"login": "mallory"},
+                                   "added": [{"name": "agent"}], "removed": []})
+    w.tick()
+    assert "ACME-3" not in {d.issue_key for d in w.store.accepted_untaken()}
+    assert stored(w) == {"ACME-1": [on_20, on_21]}
+
+    resolve(w, 20)                                      # one of them is ready now
+    w.tick()
+    assert stored(w) == {"ACME-1": [on_21]}
+
+    w.restart()                                         # nothing is known until its turn comes again
+    assert stored(w) == {} and w.store.waiting() == {}
+    w.tick()
+    assert stored(w) == {"ACME-1": [on_21]} and claimed(w) == ["ACME-2"]
+
+    resolve(w, 21)
+    w.tick()                                            # taken: no longer queued, nothing to wait for
+    assert claimed(w) == ["ACME-2", "ACME-1"] and stored(w) == {}
+    before = len(writes)
+    w.tick()
+    assert len(writes) == before

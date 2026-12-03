@@ -182,6 +182,9 @@ class Runner:
         # the first pass, so a failed first read of the tracker cannot leave the queue in an order nobody asked for.
         if store.forget_queue_order(cfg.tracker.queue_order):
             events.emit("queue_order_reset", fields=cfg.tracker.queue_order)
+        # Whom queued tickets wait for is known again only once their turns come: what the last process wrote is
+        # dropped, so the console and the channel do not show it as now.
+        store.set_waiting({})
 
     # -- health -------------------------------------------------------------
 
@@ -380,6 +383,7 @@ class Runner:
             for agent in self.background:
                 agent.start(can_take)  # a queued test run or architecture review, before a new ticket too
             self.delivery.maybe_start(can_take)
+            self.delivery.save_waiting()  # whom the queued tickets wait for, for the console and the channel
         elif local_due:
             self.clean_up(False, started)  # observe: nothing runs; the pass only reports
         if self.cleanup and local_due:

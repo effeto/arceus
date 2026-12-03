@@ -358,11 +358,17 @@ def no_change_foot() -> str:
             "branch, and whatever it changes is reviewed before anything is published.")
 
 
+def waiting_line(w: Waiting) -> str:
+    """A ticket a queued one waits for, as its comment and the console name it: the key, where the link is when it
+    is a parent's, and why it is not ready."""
+    return f"{w.key}{f' (linked on the parent {w.via})' if w.via else ''}: {w.why}"
+
+
 def waiting_comment(who: str, waiting: Sequence[Waiting]) -> str:
     """What a queued ticket that waits for tickets it depends on is told (dependencies.py), addressed to `who`:
     each of them with where the link is when it is a parent's and why it is not ready, then what a person can do.
     Only their keys and the runner's own words: nothing of what those tickets say."""
-    lines = [f"- {w.key}{f' (linked on the parent {w.via})' if w.via else ''}: {w.why}" for w in waiting]
+    lines = [f"- {waiting_line(w)}" for w in waiting]
     return "\n".join([f"{who}, the agent cannot start on this ticket yet: it depends on tickets that are not ready.",
                       "", *lines, "",
                       "The agent takes this ticket by itself once each of them is merged or resolved. To help, get "

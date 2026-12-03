@@ -180,6 +180,11 @@ REASONS = [
     (ex.Facts(state="code_review", review=(2, "running"), turn="agent"), "working"),
     (ex.Facts(state="code_review", kind="review"), "review_idle"),
     (ex.Facts(state="queued", ahead="Code review 1 of ACME-3"), "behind"),
+    (ex.Facts(state="queued", waits_for="ACME-2: in code review, not merged yet"), "dependencies"),
+    # Neither a free workspace nor the work ahead lets a ticket that waits start: its own reason goes first.
+    (ex.Facts(state="queued", holder="ACME-1", ahead="Code review 1 of ACME-3",
+              waits_for="ACME-2: in code review, not merged yet"), "dependencies"),
+    (ex.Facts(state="queued", can_take=False, waits_for="ACME-2: in code review, not merged yet"), "health"),
     (ex.Facts(state="code_review", review=(1, "pending"), can_take=False), "health"),
     (ex.Facts(state="code_review", review=(1, "pending"), mode="observe"), "observe"),
     (ex.Facts(state="run:pending", can_take=False), "health"),
@@ -636,6 +641,57 @@ def test_a_queued_ticket_names_the_work_that_goes_first(w):
     w.store.add_run("qa", "command", "q@example.com", scenario=1)
     html = page(w, "/tasks/ACME-20/")
     assert 'data-reason="behind"' in html and "Platform test, run 1 goes first" in html
+
+
+# What the runner last found on the tickets' turns (runner_state `waiting`, delivery.save_waiting): ACME-3 waits for
+# ACME-2 and, through its parent ACME-4's link, for ACME-9; ACME-7 left the queue since.
+WAITS = {"ACME-3": [{"key": "ACME-2", "why": "in code review, not merged yet", "via": ""},
+                    {"key": "ACME-9", "why": "queued for the agent", "via": "ACME-4"}],
+         "ACME-7": [{"key": "ACME-2", "why": "in code review, not merged yet", "via": ""}]}
+WAITS_WORDS = "ACME-2: in code review, not merged yet; ACME-9 (linked on the parent ACME-4): queued for the agent"
+
+
+def test_a_queued_ticket_that_waits_for_tickets_it_depends_on_says_for_which_and_why(w):
+    """In the words of the ticket's comment, ahead of the workspace: once that is free, it still does not start. The
+    ticket after it in the queue is not shown as behind it."""
+    w.store.record_trigger("ACME-3", "tag-3", "ivan", True, 1)
+    w.store.record_trigger("ACME-5", "tag-5", "ivan", True, 2)
+    w.store.set_waiting(WAITS)
+    html = page(w, "/tasks/ACME-3/")
+    assert 'data-reason="dependencies"' in html and "Queued: waiting for tickets it depends on" in html
+    assert f"On its last turn these were not ready: {WAITS_WORDS}." in text_of(html)
+    assert "remove the link in the tracker" in text_of(html) and "next pass" not in text_of(html)
+    assert 'data-reason="next_pass"' in page(w, "/tasks/ACME-5/")
+    task(w.store, "ACME-1", "dispatched", "Working one")  # another ticket has the workspace
+    assert 'data-reason="dependencies"' in page(w, "/tasks/ACME-3/")
+    assert 'data-reason="workspace"' in page(w, "/tasks/ACME-5/")
+    page(w, "/tasks/ACME-7/", 404)                       # neither queued nor taken: what was written of it is not shown
+    w.store.set_waiting({})                              # a restarted runner knows nothing yet
+    assert 'data-reason="workspace"' in page(w, "/tasks/ACME-3/")
+
+
+def test_the_queue_marks_a_ticket_that_waits_and_names_whom_it_waits_for(w):
+    w.store.record_trigger("ACME-3", "tag-3", "ivan", True, 1)
+    w.store.record_trigger("ACME-5", "tag-5", "ivan", True, 2)
+    w.store.set_waiting(WAITS)
+    html = page(w, "/tasks/")
+    rows = {re.search(r'href="/tasks/([A-Z0-9-]+)/"', row).group(1): row
+            for row in re.findall(r"<li>.*?</li>", html.split("<h2>Queued</h2>")[1].split("<h2>Taken</h2>")[0])}
+    assert list(rows) == ["ACME-3", "ACME-5"]               # ACME-7 left the queue
+    assert '<span class="tag wait">Queued</span>' in rows["ACME-3"]
+    assert f"Waits for {WAITS_WORDS}" in text_of(rows["ACME-3"])
+    assert '<span class="tag quiet">Queued</span>' in rows["ACME-5"] and "Waits for" not in rows["ACME-5"]
+
+
+def test_what_the_runner_wrote_of_waiting_tickets_in_another_shape_does_not_break_the_pages(w):
+    w.store.record_trigger("ACME-3", "tag-3", "ivan", True, 1)
+    w.store.record_trigger("ACME-5", "tag-5", "ivan", True, 2)
+    w.store.set_state("waiting", {"ACME-3": "ACME-2", "ACME-5": [{"why": "no key"}, 5, None]})
+    assert 'data-reason="next_pass"' in page(w, "/tasks/ACME-3/")
+    assert "Waits for" not in page(w, "/tasks/")
+    w.store.set_state("waiting", ["ACME-3"])
+    assert 'data-reason="next_pass"' in page(w, "/tasks/ACME-5/")
+    assert "ACME-3" in page(w, "/")
 
 
 @pytest.mark.parametrize("field,value", [("question", '{"id": "q-1", "text": "Which?", "options": 1}'),

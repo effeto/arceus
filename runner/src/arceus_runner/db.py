@@ -70,6 +70,8 @@ class TriggerDecision:
 
 # runner_state's key for the queue's fields as the tracker last gave them (TaskStore.set_queue_order).
 QUEUE_ORDER = "queue_order"
+# runner_state's key for whom queued tickets wait for, as their turns last found it (TaskStore.set_waiting).
+WAITING = "waiting"
 
 
 def _queue_snapshot(raw: str | None) -> tuple[list[str], dict[str, list[tuple[int | None, str]]]]:
@@ -377,6 +379,30 @@ class TaskStore(Store):
     def _queue_order_raw(self) -> str | None:
         row = self.conn.execute("SELECT value FROM runner_state WHERE key = ?", (QUEUE_ORDER,)).fetchone()
         return row[0] if row else None
+
+    def set_waiting(self, waiting: dict[str, list[dict[str, str]]]) -> None:
+        """Whom queued tickets wait for, as their turns last found it (dependencies.py), for the console and the
+        channel: ticket key → each ticket it depends on that is not ready, as {key, why, via}. It replaces what was
+        there; not written again when nothing changed."""
+        found = self.state(WAITING)
+        if found is None or found[0] != waiting:
+            self.set_state(WAITING, waiting)
+
+    def waiting(self) -> dict[str, list[tuple[str, str, str]]]:
+        """What set_waiting last wrote: ticket key → (key, why, via) of each ticket it waits for, its own first. The
+        tickets were queued when it was written; a reader shows it only for those in the queue it reads. Nothing when
+        none was written, and an entry that is not what set_waiting writes is left out."""
+        found = self.state(WAITING)
+        value = found[0] if found else None
+        if not isinstance(value, dict):
+            return {}
+        out: dict[str, list[tuple[str, str, str]]] = {}
+        for key, items in value.items():
+            rows = [(str(w["key"]), str(w.get("why") or ""), str(w.get("via") or ""))
+                    for w in (items if isinstance(items, list) else []) if isinstance(w, dict) and w.get("key")]
+            if rows:
+                out[str(key)] = rows
+        return out
 
     # -- what the runner says about itself (the console reads it) --
 
