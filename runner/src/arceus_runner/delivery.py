@@ -25,6 +25,7 @@ from arceus_runner import materials, media, platforms
 from arceus_runner.replies import unattributed
 from arceus_runner.config import Config
 from arceus_runner.db import REVIEW_UNDER_WAY, TaskStore, Task, TriggerDecision
+from arceus_runner.dependencies import Dependencies, Waiting
 from arceus_runner.engine import Engine, EngineError, Reply
 from arceus_runner.events import EventLog
 from arceus_runner.gitops import HOME_BRANCH, Git, GitError
@@ -125,6 +126,14 @@ class Delivery(Questions, ResearchRuns, Journal):
         self._said_unreadable: dict[str, tuple[str, str]] = {}
         # Issue keys the tracker's polls could not read since the last whole one: not tried until the next one.
         self._poll_refused: set[str] = set()
+        # Whom a queued ticket waits for, and whether each is ready (dependencies.py): asked on its turn.
+        self.dependencies = Dependencies(tracker, store)
+        # (issue key, tag event) its turn found waiting for tickets it depends on: passed over until the tracker's
+        # next successful poll (retry_unreadable), then checked again on its turn.
+        self._waiting_now: set[tuple[str, str]] = set()
+        # Issue key → what it waits for as its turn last found it (task_waiting said so): kept until a turn finds it
+        # free or the ticket is let go, so a poll that makes it due again does not make it work to take (waits).
+        self.waiting: dict[str, tuple[Waiting, ...]] = {}
         self._gone: set[str] = set()  # issue keys the tracker answered 404 for: deleted, never asked for again
         # Claimed tasks set aside (workspace.set_aside) that the last whole poll made due to be read again.
         self._claims_due: set[str] = set()
@@ -173,13 +182,21 @@ class Delivery(Questions, ResearchRuns, Journal):
 
     def skipped(self, decision: TriggerDecision) -> bool:
         key = (decision.issue_key, decision.tag_activity_id)
-        return key in self._skipped or key in self._unreadable_now or decision.issue_key in self._poll_refused
+        return key in self._skipped or key in self._unreadable_now or decision.issue_key in self._poll_refused \
+            or key in self._waiting_now
+
+    def waits(self, decision: TriggerDecision) -> bool:
+        """Its turn last found it waiting for tickets it depends on: no work to take for the cleanup and the channel,
+        also once a poll made it due to be checked again, until its turn finds otherwise."""
+        return decision.issue_key in self.waiting
 
     def retry_unreadable(self, refused: set[str]) -> None:
-        """The tracker answered a whole poll: the tickets it would not let be read are tried again on their turn, and
-        claimed tasks set aside for the same reason are read again once the workspace is free. `refused`: the
-        tickets this poll itself could not read, which wait for the next one without being asked again now."""
+        """The tracker answered a whole poll: the tickets it would not let be read, and those that wait for tickets
+        they depend on, are tried again on their turn, and claimed tasks set aside for a refusal are read again once
+        the workspace is free. `refused`: the tickets this poll itself could not read, which wait for the next one
+        without being asked again now."""
         self._unreadable_now.clear()
+        self._waiting_now.clear()
         self._claims_due = set(self.workspace.set_aside)
         self._poll_refused = set(refused)
 
@@ -226,6 +243,8 @@ class Delivery(Questions, ResearchRuns, Journal):
                                              f"{f'by {now.author}' if now and now.author else 'by someone unknown'}")
         if now.author not in c.allowed_users:
             return self._not_taken(decision, f"{now.author} is no longer in allowed_users")
+        if self._waits(decision, details):
+            return False
         known = self.store.task(details.key)
         taken_over = known is not None and known.people_work
         if taken_over and (known.state == "security_hold"
@@ -279,6 +298,7 @@ class Delivery(Questions, ResearchRuns, Journal):
     def _not_taken(self, decision: TriggerDecision, reason: str) -> bool:
         self._skipped.add((decision.issue_key, decision.tag_activity_id))
         self._said_unreadable.pop(decision.issue_key, None)
+        self.waiting.pop(decision.issue_key, None)
         self.events.emit("task_not_taken", task_id=decision.issue_key, reason=reason)
         return False
 
@@ -289,9 +309,30 @@ class Delivery(Questions, ResearchRuns, Journal):
         self.say_unreadable(decision.issue_key, resource, what, error)
         return False
 
+    def _waits(self, decision: TriggerDecision, details: IssueDetails) -> bool:
+        """Whether the ticket waits for tickets it depends on that are not ready (dependencies.py), or the tracker
+        refuses to say: either way the next ticket goes now and this one is checked again after the tracker's next
+        successful poll. task_waiting names what it waits for once, and again when that list changes."""
+        try:
+            waiting = self.dependencies.waiting(details)
+        except BadRequest as e:
+            self._not_readable(decision, "dependencies", "its dependencies cannot be read", e)
+            return True
+        self.readable(decision.issue_key, "dependencies")
+        if not waiting:
+            self.waiting.pop(decision.issue_key, None)
+            return False
+        self._waiting_now.add((decision.issue_key, decision.tag_activity_id))
+        keys = [w.key for w in waiting]
+        if keys != [w.key for w in self.waiting.get(decision.issue_key, ())]:
+            self.events.emit("task_waiting", task_id=decision.issue_key, waiting_for=keys,
+                             reason="; ".join(f"{w.key}: {w.why}" for w in waiting))
+        self.waiting[decision.issue_key] = waiting
+        return True
+
     def say_unreadable(self, key: str, resource: str, what: str, error: Exception) -> None:
         """`issue_skipped` for a refusal of the tracker to read `resource` of the ticket (issue, tags, history,
-        materials), once while the same refusal lasts, from whichever read met it."""
+        dependencies, materials), once while the same refusal lasts, from whichever read met it."""
         if self._said_unreadable.get(key, ("", ""))[1] != str(error):
             self._said_unreadable[key] = (resource, str(error))
             self.events.emit("issue_skipped", task_id=key, reason=f"{what} ({error})")

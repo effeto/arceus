@@ -1,14 +1,25 @@
-"""Tickets that depend on others: what the tracker says a ticket depends on and which subtasks it has."""
+"""Tickets that depend on others: what the tracker says a ticket depends on and which subtasks it has, and a queued
+ticket that waits for them before the agent takes it (dependencies.py)."""
 
 from __future__ import annotations
 
-import httpx
+from datetime import timedelta
 
+import httpx
+import pytest
+
+from arceus_runner.dependencies import NOT_THE_AGENTS, QUEUED, Waiting
+from arceus_runner.http import TransientError
 from arceus_runner.integrations import Dependency, IssueTracker, build_tracker
 from arceus_runner.youtrack import YouTrackWriter, youtrack_client
 
 from .conftest import json_response
 from .fakes import FakeYouTrack
+from .harness import World
+from .test_delivery import EMPTY_DIFF_WHY
+from .test_queue_order import ORDER, PRIORITY, SEVERITY, Cleanup, reads_of, skips, stops
+from .test_queue_order import queue as by_priority
+from .test_review import close
 
 
 def tracker(cfg, secrets, fake: FakeYouTrack) -> IssueTracker:
@@ -119,3 +130,386 @@ def test_links_youtrack_gives_in_another_shape_are_left_out(cfg, secrets):
     del answer["links"]  # a YouTrack that does not give them
     issue = YouTrackWriter(client).issue("ACME-1")
     assert (issue.depends_on, issue.subtasks) == ((), ())
+
+
+# -- a queued ticket waits for them -----------------------------------------------------------------------------------
+
+def queue(w: World, n: int) -> str:
+    """ACME-n queued for the agent by j.doe, tagged at n × 100 ms: the queue goes by tag, so by n."""
+    db_id = w.yt.add_issue(n, (f"a{n}", "j.doe", "+agent"))
+    w.yt.activities[db_id][0]["timestamp"] = n * 100
+    return db_id
+
+
+def people(w: World, n: int) -> str:
+    """ACME-n, a ticket people work on: never tagged for the agent."""
+    db_id = w.yt.add_issue(n)
+    w.yt.issue_tags[db_id] = set()
+    return db_id
+
+
+def resolve(w: World, n: int) -> None:
+    """People close ACME-n: the tracker counts it as resolved from now on."""
+    w.yt.issue_fields.setdefault(f"2-{n}", {})["State"] = {"name": "Done"}
+
+
+def claimed(w: World) -> list[str]:
+    return [e["task_id"] for e in w.events_named("task_claimed")]
+
+
+def said(w: World, key: str) -> list[list[str]]:
+    """What each task_waiting of the ticket said it waits for."""
+    return [e["waiting_for"] for e in w.events_named("task_waiting") if e["task_id"] == key]
+
+
+def in_review(w: World, key: str) -> None:
+    """The agent's work on `key` passed review and is published: an open MR, the task in Code Review, the workspace
+    free for the next ticket in the same tick."""
+    w.agent_commits(f"{key}.txt")
+    w.settle(key, "waiting_review")
+    w.tick()
+    assert w.store.task(key).state == "code_review"
+
+
+def merged(w: World, key: str) -> None:
+    """People merge every MR of `key`; the next tick reads it, and the task is done."""
+    for mr in w.gl.mrs:
+        if mr["source_branch"].startswith(f"agent/{key}-"):
+            mr["state"] = "merged"
+    w.now += timedelta(minutes=6)
+    w.tick()
+    assert w.store.task(key).state == "done"
+
+
+def test_a_ticket_waits_for_the_one_it_depends_on_while_the_next_independent_one_goes(w):
+    """ACME-3 depends on ACME-2, ACME-5 on ACME-3. A ticket in code review is not ready: the next one that waits
+    for nothing goes instead. Merged, it is: the waiting one is taken on the next poll, though the merged ticket is
+    only in Testing, not resolved."""
+    w.yt.states.append("Testing")
+    for n in range(1, 6):
+        queue(w, n)
+    w.yt.depend(3, 2)
+    w.yt.depend(5, 3)
+    w.tick()
+    assert claimed(w) == ["ACME-1"]
+    in_review(w, "ACME-1")
+    assert claimed(w) == ["ACME-1", "ACME-2"]
+    in_review(w, "ACME-2")
+    assert claimed(w) == ["ACME-1", "ACME-2", "ACME-4"]
+    assert said(w, "ACME-3") == [["ACME-2"]]
+    [event] = w.events_named("task_waiting")
+    assert event["reason"] == "ACME-2: in code review, not merged yet"
+    # Nothing is recorded for a ticket that waits: no task, no journal entry, no comment, nothing to the engine.
+    assert w.store.task("ACME-3") is None and w.store.count_actions("ACME-3:") == 0 and w.bot_comments("2-3") == []
+
+    stops(w, "ACME-4")                                  # the workspace is free: ACME-3 still waits, ACME-5 for it
+    assert claimed(w) == ["ACME-1", "ACME-2", "ACME-4"]
+    assert said(w, "ACME-3") == [["ACME-2"]]            # nothing changed: not said again
+    assert w.runner.delivery.waiting["ACME-5"] == (Waiting("ACME-3", QUEUED),)
+
+    merged(w, "ACME-2")
+    assert w.yt.issue_fields["2-2"]["State"] == {"name": "Testing"}
+    assert claimed(w) == ["ACME-1", "ACME-2", "ACME-4", "ACME-3"]
+    assert "ACME-3" not in w.runner.delivery.waiting
+
+    in_review(w, "ACME-3")
+    assert claimed(w) == ["ACME-1", "ACME-2", "ACME-4", "ACME-3"]
+    assert w.runner.delivery.waiting["ACME-5"] == (Waiting("ACME-3", "in code review, not merged yet"),)
+    merged(w, "ACME-3")
+    assert claimed(w) == ["ACME-1", "ACME-2", "ACME-4", "ACME-3", "ACME-5"]
+    assert said(w, "ACME-5") == [["ACME-3"]]
+    assert [c["argv"][1] for c in w.calls("dispatch")] == claimed(w)
+
+
+def test_a_ticket_the_agent_finished_without_a_change_lets_the_one_waiting_for_it_go(w):
+    """Done with nothing to change, the review passed: ready, while its ticket is still open."""
+    queue(w, 1)
+    queue(w, 2)
+    w.yt.depend(2, 1)
+    w.tick()
+    w.settle("ACME-1", "done", outcome={"summary": "It already works"})
+    w.tick()
+    assert w.store.task("ACME-1").state == "done"
+    assert w.yt.issue_fields["2-1"]["State"]["name"] not in w.yt.resolved_states
+    assert claimed(w) == ["ACME-1", "ACME-2"] and said(w, "ACME-2") == []
+
+
+def test_a_ticket_closed_on_the_agent_s_no_change_conclusion_lets_the_one_waiting_for_it_go(w):
+    queue(w, 1)
+    queue(w, 2)
+    w.yt.depend(2, 1)
+    w.tick()
+    w.settle("ACME-1", "failed", review="debt", state_reason="debt",
+             outcome={"result": "succeeded_no_change", "summary": "The endpoint already exists."})
+    w.set_engine(lambda s: s["tasks"]["ACME-1"]["receipt"].update(review_why=EMPTY_DIFF_WHY,
+                                                                   codex={"status": "unreviewed"}))
+    w.tick()
+    assert w.store.task("ACME-1").no_change_asked
+    assert claimed(w) == ["ACME-1"]
+    assert w.runner.delivery.waiting["ACME-2"] == (Waiting("ACME-1", "the agent is waiting for an answer"),)
+    resolve(w, 1)                                       # a person accepts the conclusion
+    w.tick()
+    assert w.store.task("ACME-1").state == "done"
+    assert claimed(w) == ["ACME-1", "ACME-2"]
+
+
+def test_a_ticket_people_resolve_in_the_tracker_lets_the_one_waiting_for_it_go(w):
+    queue(w, 1)
+    people(w, 20)
+    w.yt.depend(1, 20)
+    w.tick()
+    assert claimed(w) == [] and w.runner.delivery.waiting["ACME-1"] == (Waiting("ACME-20", NOT_THE_AGENTS),)
+    asked = reads_of(w, "/api/issues/ACME-20")
+    assert asked == 1                                   # read once, for subtasks the agent might have built it by
+    resolve(w, 20)
+    w.tick()
+    assert claimed(w) == ["ACME-1"]
+    assert reads_of(w, "/api/issues/ACME-20") == asked  # resolved, as the link says: not read again
+
+
+def test_a_ticket_waits_for_one_the_agent_failed_or_stopped(w):
+    for n in range(1, 6):
+        queue(w, n)
+    w.yt.depend(3, 1)
+    w.yt.depend(4, 2)
+    w.tick()
+    w.now += timedelta(minutes=30)
+    w.settle("ACME-1", "failed", review="needs-user", state_reason="needs-user")
+    w.tick()
+    assert w.store.task("ACME-1").state == "failed" and claimed(w) == ["ACME-1", "ACME-2"]
+    in_review(w, "ACME-2")
+    assert claimed(w) == ["ACME-1", "ACME-2", "ACME-5"]
+    close(w, 0)                                         # people close ACME-2's only MR: its task stops
+    stops(w, "ACME-5")
+    assert w.store.task("ACME-2").state == "stopped"
+    assert claimed(w) == ["ACME-1", "ACME-2", "ACME-5"]
+    assert w.runner.delivery.waiting == {"ACME-3": (Waiting("ACME-1", "the agent failed it"),),
+                                         "ACME-4": (Waiting("ACME-2", "stopped before it was merged"),)}
+    assert w.store.task("ACME-3") is None and w.store.task("ACME-4") is None
+
+
+def test_a_subtask_waits_for_what_its_parent_and_the_parent_s_parent_depend_on(w):
+    """The agent is given "Development [ACME-11]"; people linked the dependencies on the feature ACME-11 and on its
+    epic ACME-10."""
+    queue(w, 1)
+    queue(w, 2)
+    for n in (10, 11, 20, 21):
+        people(w, n)
+    w.yt.subtask(11, 10)
+    w.yt.subtask(1, 11)
+    w.yt.depend(11, 20)
+    w.yt.depend(10, 21)
+    w.tick()
+    assert claimed(w) == ["ACME-2"]
+    assert said(w, "ACME-1") == [["ACME-20", "ACME-21"]]
+    resolve(w, 20)
+    stops(w, "ACME-2")
+    assert claimed(w) == ["ACME-2"]
+    assert said(w, "ACME-1") == [["ACME-20", "ACME-21"], ["ACME-21"]]
+    resolve(w, 21)
+    w.tick()
+    assert claimed(w) == ["ACME-2", "ACME-1"]
+
+
+def test_a_feature_the_agent_built_through_its_subtask_is_ready_once_that_is_merged(w):
+    """ACME-2 depends on the feature ACME-10, which the agent built through its subtask "Development [ACME-10]"
+    (ACME-1). Merged, the feature is ready, while it and its QA subtask (people's) are still open."""
+    w.yt.states.append("Testing")
+    queue(w, 1)
+    queue(w, 2)
+    queue(w, 3)
+    people(w, 10)
+    people(w, 12)
+    w.yt.subtask(1, 10)
+    w.yt.subtask(12, 10)
+    w.yt.depend(2, 10)
+    w.tick()
+    assert claimed(w) == ["ACME-1"]
+    in_review(w, "ACME-1")
+    assert claimed(w) == ["ACME-1", "ACME-3"]
+    assert w.runner.delivery.waiting["ACME-2"] == (
+        Waiting("ACME-10", "its subtask ACME-1: in code review, not merged yet"),)
+    stops(w, "ACME-3")
+    merged(w, "ACME-1")
+    assert claimed(w) == ["ACME-1", "ACME-3", "ACME-2"]
+    assert w.store.task("ACME-10") is None and w.store.task("ACME-12") is None
+    assert w.yt.issue_fields["2-10"]["State"] == {"name": "To Do"}
+
+
+def test_a_feature_is_not_ready_while_one_of_its_subtasks_waits_in_the_agent_s_queue(w):
+    queue(w, 1)                                         # "Development [ACME-10]"
+    queue(w, 2)                                         # depends on the feature ACME-10
+    queue(w, 3)                                         # another subtask of it, waiting for ACME-20 (people's)
+    people(w, 10)
+    people(w, 20)
+    w.yt.subtask(1, 10)
+    w.yt.subtask(3, 10)
+    w.yt.depend(2, 10)
+    w.yt.depend(3, 20)
+    w.tick()
+    w.settle("ACME-1", "done", outcome={"summary": "Built it"})
+    w.tick()
+    assert w.store.task("ACME-1").state == "done" and claimed(w) == ["ACME-1"]
+    assert w.runner.delivery.waiting == {"ACME-2": (Waiting("ACME-10", f"its subtask ACME-3: {QUEUED}"),),
+                                         "ACME-3": (Waiting("ACME-20", NOT_THE_AGENTS),)}
+    resolve(w, 20)
+    w.tick()
+    assert claimed(w) == ["ACME-1", "ACME-3"]          # ACME-2 is first in the queue, and still waits for ACME-3
+    w.settle("ACME-3", "done", outcome={"summary": "Built the rest"})
+    w.tick()
+    assert claimed(w) == ["ACME-1", "ACME-3", "ACME-2"]
+
+
+def test_a_ticket_does_not_wait_for_itself_or_its_own_parent(w):
+    """A feature that "depends on" its own Development subtask does not hold that subtask, nor does a subtask linked
+    as depending on its own feature."""
+    queue(w, 1)
+    queue(w, 2)
+    people(w, 10)
+    people(w, 11)
+    w.yt.subtask(1, 10)
+    w.yt.depend(10, 1)
+    w.yt.subtask(2, 11)
+    w.yt.depend(2, 11)
+    w.tick()
+    stops(w, "ACME-1")
+    assert claimed(w) == ["ACME-1", "ACME-2"] and w.events_named("task_waiting") == []
+
+
+def test_two_tickets_that_depend_on_each_other_both_wait_and_the_next_one_goes(w):
+    for n in (1, 2, 3):
+        queue(w, n)
+    w.yt.depend(1, 2)
+    w.yt.depend(2, 1)
+    w.tick()
+    assert claimed(w) == ["ACME-3"]
+    stops(w, "ACME-3")
+    w.tick()
+    assert claimed(w) == ["ACME-3"]
+    assert w.runner.delivery.waiting == {"ACME-1": (Waiting("ACME-2", QUEUED),),
+                                         "ACME-2": (Waiting("ACME-1", QUEUED),)}
+    assert (said(w, "ACME-1"), said(w, "ACME-2")) == ([["ACME-2"]], [["ACME-1"]])
+    assert w.store.task("ACME-1") is None and w.store.task("ACME-2") is None
+
+
+@pytest.mark.parametrize("gone", ["ACME-20", "ACME-10"])
+def test_a_ticket_or_a_parent_the_tracker_says_is_gone_is_not_waited_for(w, gone):
+    """The feature ACME-10 of ACME-1 depends on ACME-20: a 404 on that ticket, or on the feature, ends the wait."""
+    queue(w, 1)
+    people(w, 10)
+    people(w, 20)
+    w.yt.subtask(1, 10)
+    w.yt.depend(10, 20)
+    w.yt.fail[f"/api/issues/{gone}"] = 404
+    w.tick()
+    assert claimed(w) == ["ACME-1"] and w.events_named("task_waiting") == []
+
+
+def test_a_ticket_whose_dependency_the_tracker_refuses_is_passed_over_until_the_next_poll(w):
+    """Not sure, not taken: a refused read of a ticket it depends on leaves it for the next successful poll, the next
+    ticket goes meanwhile, and the refusal is said once while it lasts."""
+    for n in (1, 2, 3):
+        queue(w, n)
+    people(w, 20)
+    w.yt.depend(1, 20)
+    w.yt.fail["/api/issues/ACME-20"] = 400
+    w.tick()
+    assert claimed(w) == ["ACME-2"] and w.store.task("ACME-1") is None
+    [skip] = skips(w, "ACME-1")
+    assert "its dependencies cannot be read" in skip["reason"]
+    stops(w, "ACME-2")                                  # a poll, then its turn: refused again, not said again
+    assert claimed(w) == ["ACME-2", "ACME-3"] and len(skips(w, "ACME-1")) == 1
+    stops(w, "ACME-3")
+    asked = reads_of(w, "/api/issues/ACME-20")
+    w.runner.next_due["tracker"] = w.clock() + 10 ** 6  # no poll: its turn does not ask again
+    w.tick()
+    w.tick()
+    assert reads_of(w, "/api/issues/ACME-20") == asked
+    w.runner.next_due["tracker"] = 0.0
+    del w.yt.fail["/api/issues/ACME-20"]
+    w.tick()                                            # the next poll: read, and it waits for a people's ticket
+    assert said(w, "ACME-1") == [["ACME-20"]] and len(skips(w, "ACME-1")) == 1
+    resolve(w, 20)
+    w.tick()
+    assert claimed(w) == ["ACME-2", "ACME-3", "ACME-1"]
+
+
+def test_a_tracker_outage_while_its_dependencies_are_read_takes_nothing_and_they_are_read_again(w):
+    """As for every other read on a ticket's turn: the error ends the pass (loop.run goes on with the next) and the
+    tracker is paused; nothing is recorded, and the ticket is checked again once the tracker answers."""
+    queue(w, 1)
+    queue(w, 2)
+    people(w, 20)
+    w.yt.depend(1, 20)
+    w.yt.fail_once[("GET", "/api/issues/ACME-20")] = 503
+    with pytest.raises(TransientError):
+        w.runner.tick()
+    assert claimed(w) == [] and w.store.task("ACME-1") is None and w.store.task("ACME-2") is None
+    w.clock.advance(3600)                               # the pause is over
+    w.tick()
+    assert claimed(w) == ["ACME-2"] and said(w, "ACME-1") == [["ACME-20"]]
+
+
+def test_task_waiting_is_said_once_while_nothing_changes_and_again_for_a_new_blocker(w):
+    queue(w, 1)
+    queue(w, 2)
+    people(w, 20)
+    people(w, 21)
+    w.yt.depend(1, 20)
+    w.tick()
+    stops(w, "ACME-2")
+    w.tick()
+    w.tick()
+    assert said(w, "ACME-1") == [["ACME-20"]]
+    w.yt.depend(1, 21)                                  # someone links another one
+    w.tick()
+    assert said(w, "ACME-1") == [["ACME-20"], ["ACME-20", "ACME-21"]]
+    again = w.events_named("task_waiting")[-1]
+    assert again["reason"] == f"ACME-20: {NOT_THE_AGENTS}; ACME-21: {NOT_THE_AGENTS}"
+    w.restart()                                         # what was said is kept in memory: a restart says it once more
+    w.tick()
+    w.tick()
+    assert said(w, "ACME-1")[2:] == [["ACME-20", "ACME-21"]]
+    assert claimed(w) == ["ACME-2"] and w.store.task("ACME-1") is None
+
+
+def test_once_free_tickets_go_by_the_queue_s_order_among_themselves(tmp_path, secrets):
+    with World(tmp_path, secrets, settings=ORDER) as w:
+        w.yt.bundles = {"Priority": PRIORITY, "Severity": SEVERITY}
+        by_priority(w, 1, 100, "Normal")
+        by_priority(w, 2, 200, "Minor")
+        by_priority(w, 3, 300, "Critical")
+        by_priority(w, 4, 400, "Normal")
+        people(w, 20)
+        for n in (1, 3, 4):
+            w.yt.depend(n, 20)
+        w.tick()
+        assert claimed(w) == ["ACME-2"]
+        resolve(w, 20)
+        for running in ("ACME-2", "ACME-3", "ACME-1"):
+            stops(w, running)
+        assert claimed(w) == ["ACME-2", "ACME-3", "ACME-1", "ACME-4"]
+
+
+def test_a_ticket_that_waits_is_no_work_to_take_for_the_cleanup_or_the_channel(w):
+    """Also right after a poll made it due to be checked again: the cleanup is asked before its turn comes."""
+    queue(w, 1)
+    people(w, 20)
+    w.yt.depend(1, 20)
+    w.tick()
+    w.runner.cleanup = Cleanup()
+    for _ in range(3):
+        w.tick()
+    assert w.runner.cleanup.told and not any(s.work_waiting for s in w.runner.cleanup.told)
+    assert w.runner.situation() == "idle"
+    resolve(w, 20)
+    w.tick()
+    assert claimed(w) == ["ACME-1"]
+
+
+def test_a_ticket_without_links_is_taken_as_before_and_nothing_else_is_read(w):
+    queue(w, 1)
+    w.tick()
+    assert claimed(w) == ["ACME-1"]
+    assert w.events_named("task_waiting") == [] and w.runner.delivery.waiting == {}
+    assert {r.url.path for r in w.yt.requests if r.url.path.startswith("/api/issues/ACME-")} == {"/api/issues/ACME-1"}

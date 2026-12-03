@@ -422,7 +422,7 @@ class Runner:
             return
         holder = self._holder()
         waiting = bool(self.delivery and can_take and (
-            any(not self.delivery.skipped(d) for d in self.store.accepted_untaken())
+            any(not self.delivery.skipped(d) and not self.delivery.waits(d) for d in self.store.accepted_untaken())
             or self.delivery._continues_waiting()
             or self.delivery.workspace.others_waiting()
             or (hasattr(self.store, "has_pending_review") and self.store.has_pending_review())))
@@ -478,7 +478,7 @@ class Runner:
             return "working"
         if self.health.get(f"service.{self.tracker.client.name}") != "ok" or not self.can_take():
             return "unknown"
-        if any(not self.delivery.skipped(d) for d in self.store.accepted_untaken()) \
+        if any(not self.delivery.skipped(d) and not self.delivery.waits(d) for d in self.store.accepted_untaken()) \
                 or self.delivery.workspace.others_waiting():
             return "working"  # taken on this tick or the next
         if self.store.tasks("needs_input", "security_hold"):
