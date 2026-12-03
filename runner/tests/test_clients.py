@@ -104,6 +104,46 @@ def test_no_tags_on_no_check(cfg, secrets):
     assert not [c for c in check_youtrack(cfg, secrets, FakeYouTrack()) if c.name.startswith("youtrack.tags_on")]
 
 
+def test_youtrack_check_finds_the_link_type_dependencies_are_read_by(cfg, secrets):
+    fake = FakeYouTrack()
+    results = {c.name: c for c in check_youtrack(cfg, secrets, fake)}
+    assert (results["youtrack.links.depend"].status, results["youtrack.links.depend"].detail) == ("ok", "Depend")
+    [asked] = [r for r in fake.requests if r.url.path == "/api/issueLinkTypes"]
+    assert asked.url.params["fields"] == "name,directed"
+
+
+def test_youtrack_check_warns_without_a_depend_link_type(cfg, secrets):
+    """The runner works without it, so it is a warning, and it says what is lost."""
+    fake = FakeYouTrack()
+    fake.link_types.pop("Depend")
+    results = {c.name: c for c in check_youtrack(cfg, secrets, fake)}
+    found = results["youtrack.links.depend"]
+    assert found.status == "warn"
+    assert "no link type 'Depend'" in found.detail and "dependencies between tickets are not read" in found.detail
+    assert "Link types: Duplicate, Relates, Subtask" in found.detail
+    assert not [n for n, c in results.items() if c.status == "fail"]
+
+
+def test_youtrack_check_warns_when_depend_is_not_directed(cfg, secrets):
+    """An undirected Depend does not say which ticket waits for which."""
+    fake = FakeYouTrack()
+    fake.link_types["Depend"] = False
+    found = {c.name: c for c in check_youtrack(cfg, secrets, fake)}["youtrack.links.depend"]
+    assert found.status == "warn"
+    assert "is not directed" in found.detail and "dependencies between tickets are not read" in found.detail
+
+
+def test_youtrack_check_warns_when_the_link_types_cannot_be_read_and_the_other_checks_stand(cfg, secrets):
+    fake = FakeYouTrack()
+    fake.fail["/api/issueLinkTypes"] = 404
+    results = {c.name: c for c in check_youtrack(cfg, secrets, fake)}
+    found = results["youtrack.links.depend"]
+    assert found.status == "warn" and "cannot read the link types" in found.detail
+    assert secrets.tracker not in found.detail  # the fake echoes the Authorization header
+    assert results["youtrack.tags.queue"].status == "ok" and "tracker.allowed_users.j.doe" in results
+    assert not [n for n, c in results.items() if c.status == "fail"]
+
+
 def test_youtrack_check_wrong_bot(cfg, secrets):
     results = {c.name: c for c in check_youtrack(cfg, secrets, FakeYouTrack(login="someone"))}
     assert results["youtrack.bot_user"].status == "fail"
