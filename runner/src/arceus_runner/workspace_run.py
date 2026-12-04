@@ -49,6 +49,7 @@ from arceus_runner.db import AgentRun, ReviewStore, Task
 from arceus_runner.texts import ProjectNotesError, project_notes
 from arceus_runner.engine import ReportReview
 from arceus_runner.gitops import HOME_BRANCH, GitError, restore_workspace
+from arceus_runner.http import encodable
 from arceus_runner.integrations import Repo
 from arceus_runner.replies import unattributed
 from arceus_runner.screening import MAX_CHARS, POLICY_VERSION, ScreenUnavailable, digest, mechanical_notes, trusted
@@ -63,16 +64,6 @@ SLOT_GRACE = timedelta(hours=1)   # a scheduled time is queued within this long 
 CONSOLE_PATHS = {"qa": "/qa/", "arch": "/architecture/", "secops": "/secops/"}
 MAX_INSTRUCTIONS = 64 * 1024  # without comments; the brief is one argv string, and Linux caps one at 128 KB
 INSTRUCTIONS = "instructions.md"  # in a run's folder under the kind's reports: the instructions it started with
-
-
-def encodable(value):
-    """Text as UTF-8 can hold it, in lists and dicts too: a lone surrogate, which JSON lets through, becomes U+FFFD.
-    Text from outside is made so where it comes in, so no write of it fails later."""
-    if isinstance(value, str):
-        return re.sub("[\ud800-\udfff]", "\ufffd", value)
-    if isinstance(value, list):
-        return [encodable(v) for v in value]
-    return {encodable(k): encodable(v) for k, v in value.items()} if isinstance(value, dict) else value
 
 
 def clean_text(value: object, limit: int) -> str:

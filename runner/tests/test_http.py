@@ -12,6 +12,7 @@ from arceus_runner.http import (
     ServiceClient,
     ServicePaused,
     TransientError,
+    json_body,
 )
 
 from .conftest import FakeClock, json_response
@@ -124,3 +125,14 @@ def test_slowness_is_kept_for_the_whole_poll():
     c.begin_poll()
     c.request("GET", "/fast")
     assert not c.state.slow
+
+
+def test_json_comes_in_as_utf8_can_hold_it():
+    """A service's JSON may escape half an emoji on its own (`\\ud83d`), which Python keeps as a lone surrogate that no
+    UTF-8 write takes. get_json and json_body give U+FFFD in its place, in keys, lists and nested objects too; a whole
+    emoji, both halves together, stays as it is."""
+    body = rb'{"text": "hi \ud83d", "list": ["\udc00 x", 1, null], "nested": {"\ud83dkey": {"whole": "\ud83d\ude00"}}}'
+    c = client(lambda r: httpx.Response(200, content=body, headers={"content-type": "application/json"}), FakeClock())
+    read = {"text": "hi \ufffd", "list": ["\ufffd x", 1, None], "nested": {"\ufffdkey": {"whole": "\U0001f600"}}}
+    assert c.get_json("/x") == read
+    assert json_body(c.request("POST", "/x")) == read

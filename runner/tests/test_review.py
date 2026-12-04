@@ -767,6 +767,22 @@ def test_ticket_comments_after_the_mr_are_review_too(w):
     assert send["argv"][send["argv"].index("--source") + 1] == "youtrack"
 
 
+def test_a_ticket_comment_with_half_an_emoji_is_review_with_its_place_marked(w):
+    """A tracker's JSON may escape half an emoji on its own, which Python keeps as a lone surrogate that no UTF-8
+    write takes. The comment comes in with U+FFFD in its place: it is stored, screened and sent like any other, and
+    the ticks go on."""
+    published(w)
+    w.yt.comment("2-1", "j.doe", "Also handle the empty password \ud83d")
+    w.tick()
+    [signal] = w.store.signals_of_kind("ACME-1", "ticket")
+    assert "empty password \ufffd" in signal.body
+    later(w)
+    [send] = sends(w)
+    assert "empty password \ufffd" in send["argv"][-1] and "empty password \ufffd" in w.screen.payloads()[-1]
+    later(w)
+    assert len(sends(w)) == 1  # read once: a repeated poll sends nothing new
+
+
 def test_fixes_for_open_mrs_go_before_new_tasks(w):
     published(w)
     w.gl.note(1, "reviewer", "@acme-agent-bot Rename it")
@@ -1390,6 +1406,22 @@ def test_only_a_note_that_mentions_the_bot_wakes_it(w):
     later(w)
     [send] = sends(w)
     assert "why a dict here?" in send["argv"][-1] and "ask Anna" not in send["argv"][-1]
+
+
+def test_a_note_with_half_an_emoji_wakes_the_bot_with_its_place_marked(w):
+    """Half an emoji the code host's JSON escapes on its own comes in as U+FFFD: the note is stored, screened and
+    sent once, and the ticks go on."""
+    published(w)
+    w.gl.note(1, "reviewer", f"{BOT} Please rename this function \ud83d")
+    w.tick()
+    [signal] = w.store.signals_of_kind("ACME-1", "review")
+    asked = "rename this function \ufffd"
+    assert asked in signal.body
+    later(w)
+    [send] = sends(w)
+    assert asked in send["argv"][-1] and asked in w.screen.payloads()[-1]
+    later(w)
+    assert len(sends(w)) == 1
 
 
 def test_the_agent_gets_the_whole_thread_with_the_new_note_marked(w):

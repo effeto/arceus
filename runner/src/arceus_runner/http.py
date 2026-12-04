@@ -2,12 +2,14 @@
 
 Each service (the issue tracker, the code host, Slack) has its own client and its own pause,
 so the code host being down does not stop the tracker's polling and vice versa. Providers of
-integrations.py send their requests through it.
+integrations.py send their requests through it, and read the JSON of the answers through it too (json_body), so
+text from outside comes in as UTF-8 can hold it.
 """
 
 from __future__ import annotations
 
 import random
+import re
 import time
 import zlib
 from collections.abc import Callable
@@ -83,6 +85,24 @@ def _raw(resp: httpx.Response):
     """The body's bytes as they come off the network. A response that holds its body already (one built in memory,
     as a test's transport does) has no stream left: it is that body, in one piece."""
     return [resp.content] if resp.is_stream_consumed else resp.iter_raw()
+
+
+def encodable(value):
+    """Text as UTF-8 can hold it, in lists and dicts too: a lone surrogate, which JSON lets through, becomes U+FFFD.
+    Text from outside is made so where it comes in, so no write of it fails later."""
+    if isinstance(value, str):
+        return re.sub("[\ud800-\udfff]", "\ufffd", value)
+    if isinstance(value, list):
+        return [encodable(v) for v in value]
+    return {encodable(k): encodable(v) for k, v in value.items()} if isinstance(value, dict) else value
+
+
+def json_body(resp: httpx.Response) -> object:
+    """A service's answer as JSON, its text encodable. Half an emoji, which a service's JSON may escape on its own
+    (`\\ud83d`) and Python keeps as a lone surrogate, comes in as U+FFFD: left in, it would fail every later write of
+    the text (the database, the event log, the engine's arguments) on every poll that reads it again. The tracker's
+    and the code host's JSON is read through this or ServiceClient.get_json, never with `resp.json()`."""
+    return encodable(resp.json())
 
 
 @dataclass
@@ -271,4 +291,5 @@ class ServiceClient:
         self._pause_for(delay, reason)
 
     def get_json(self, path: str, params: dict | None = None) -> object:
-        return self.request("GET", path, params=params).json()
+        """GET `path`; its answer as JSON with the text encodable (json_body)."""
+        return json_body(self.request("GET", path, params=params))

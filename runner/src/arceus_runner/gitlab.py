@@ -19,7 +19,7 @@ from pydantic import field_validator, model_validator
 from arceus_runner.checks import Check, Status
 from arceus_runner.config import CodeHostConfig, HttpConfig, _url
 from arceus_runner.gitops import GitAuth
-from arceus_runner.http import AuthError, BadRequest, NotFound, ServiceClient, ServiceError, ServiceState
+from arceus_runner.http import AuthError, BadRequest, NotFound, ServiceClient, ServiceError, ServiceState, json_body
 from arceus_runner.integrations import (
     Approval,
     CIJob,
@@ -46,7 +46,7 @@ class GitLab:
         page = 1
         while True:
             resp = self.c.request("GET", path, params={**(params or {}), "per_page": PAGE, "page": page})
-            batch = resp.json()
+            batch = json_body(resp)
             yield from batch
             nxt = resp.headers.get("x-next-page")
             if not nxt or not batch:
@@ -129,12 +129,12 @@ class GitLabWriter(GitLab):
         path = f"/api/v4/projects/{project_id}/merge_requests"
         for wait in BRANCH_SETTLING:
             try:
-                return _mr(self.c.request("POST", path, json=body).json())
+                return _mr(json_body(self.c.request("POST", path, json=body)))
             except BadRequest as e:
                 if not _BRANCH_NOT_YET.search(str(e)):
                     raise
             _sleep(wait)
-        return _mr(self.c.request("POST", path, json=body).json())
+        return _mr(json_body(self.c.request("POST", path, json=body)))
 
 
 # Seconds between the tries of an MR whose branch GitLab does not know yet (GitLabWriter.create_mr).
@@ -219,7 +219,7 @@ class GitLabReview(GitLabWriter):
     def reply(self, project_id: int, iid: int, discussion_id: str, body: str) -> int:
         resp = self.c.request("POST", f"/api/v4/projects/{project_id}/merge_requests/{iid}/discussions/"
                                       f"{discussion_id}/notes", json={"body": body})
-        return resp.json()["id"]
+        return json_body(resp)["id"]
 
     def award_note(self, project_id: int, iid: int, note_id: int, name: str, user: str) -> None:
         """Put the emoji `name` on one note of the MR as this client's account, unless `user` already put it there:
@@ -237,7 +237,7 @@ class GitLabReview(GitLabWriter):
         """A file in the project's uploads; returns its URL, relative to the project, for Markdown."""
         resp = self.c.request("POST", f"/api/v4/projects/{project_id}/uploads", files={"file": (name, data, mime)},
                               timeout=UPLOAD_TIMEOUT)
-        return resp.json()["url"]
+        return json_body(resp)["url"]
 
     def set_description(self, project_id: int, iid: int, description: str) -> None:
         self.c.request("PUT", f"/api/v4/projects/{project_id}/merge_requests/{iid}", json={"description": description})

@@ -51,6 +51,22 @@ def test_tracker_refusing_in_progress_is_told_on_the_ticket_and_the_task_waits(w
     assert any("[arceus:claim]" in t for t in w.bot_comments())
 
 
+def test_half_an_emoji_in_the_trackers_refusal_is_told_with_a_replacement_character(w):
+    """The workflow's message holds a lone surrogate (half an emoji, escaped in its JSON): the tick does not fail on
+    it, the ticket is told once with U+FFFD in its place, and the task waits, claimed, as for any refusal."""
+    w.yt.state_rules["In Progress"] = {"error": "Field required",
+                                       "error_description": "Fill in the estimation \ud83d first."}
+    take(w)
+    assert w.store.task("ACME-1").state == "claimed" and not w.calls("dispatch")
+    [refused] = [t for t in w.bot_comments() if "[arceus:claim-refused:" in t]
+    assert "> Fill in the estimation � first." in refused
+    assert w.events_named("claim_refused") and not w.events_named("reconcile_failed")
+
+    w.tick()  # still refused: told once, still waiting
+    assert [t for t in w.bot_comments() if "[arceus:claim-refused:" in t] == [refused]
+    assert w.store.task("ACME-1").state == "claimed" and not w.calls("dispatch")
+
+
 def test_refusal_words_reads_the_services_message():
     from arceus_runner.delivery import refusal_words
     from arceus_runner.http import BadRequest
@@ -280,6 +296,41 @@ def test_question_goes_to_the_ticket_and_the_answer_back(w):
     assert send["argv"][-1] == "2. SQLite" and "a.smith" in send["argv"]   # the option in words, not a bare number
     assert w.store.task("ACME-1").state == "dispatched"
     assert "agent-needs-input" not in w.yt.issue_tags["2-1"]
+
+
+def test_an_answer_with_half_an_emoji_reaches_the_agent_with_its_place_marked(w):
+    """Half an emoji the tracker's JSON escapes on its own (a lone surrogate, which no UTF-8 write takes) comes in as
+    U+FFFD: the answer is screened, sent and recorded as used once."""
+    _ask(w)
+    w.yt.comment("2-1", "a.smith", "Postgres \ud83d")
+    w.tick()
+    [send] = w.calls("worker-send")
+    assert send["argv"][send["argv"].index("--answers") + 1] == "q-1" and send["argv"][-1] == "Postgres \ufffd"
+    assert "Postgres \ufffd" in w.screen.payloads()[-1]
+    [used] = w.store.signals_of_kind("ACME-1", "ticket")
+    assert (used.body, used.batch_id) == ("Postgres \ufffd", "answer")
+    assert w.store.task("ACME-1").state == "dispatched"
+    w.tick()
+    assert len(w.calls("worker-send")) == 1
+
+
+def test_a_ticket_with_half_an_emoji_is_taken_and_the_queue_goes_on(w):
+    """Half an emoji in the summary and the description, which the tracker's JSON escapes on its own, comes in as
+    U+FFFD: the ticket is announced, screened and taken, and the ticket queued after it is taken in its turn."""
+    w.yt.add_issue(1, ("a1", "j.doe", "+agent"))
+    w.yt.issues[-1].update(summary="Fix login page \ud83d", description="The button is gone \ud83d")
+    w.yt.add_issue(2, ("b1", "j.doe", "+agent"))
+    w.tick()
+    assert [(e["task_id"], e["summary"]) for e in w.events_named("task_queued")] == [
+        ("ACME-1", "Fix login page \ufffd"), ("ACME-2", "Issue 2")]
+    [d] = w.calls("dispatch")
+    assert d["argv"][-1].startswith("ACME-1: Fix login page \ufffd") and "The button is gone \ufffd" in d["argv"][-1]
+    assert any("The button is gone \ufffd" in p for p in w.screen.payloads())
+    w.agent_commits()
+    w.settle("ACME-1", "waiting_review")
+    w.tick()
+    w.tick()
+    assert [c["argv"][1] for c in w.calls("dispatch")] == ["ACME-1", "ACME-2"]
 
 
 def test_only_one_task_runs_at_a_time(w):
