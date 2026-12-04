@@ -92,6 +92,14 @@ class Trigger:
 
 
 @dataclass(frozen=True)
+class Dependency:
+    """A ticket linked to another one, as the tracker links them: one it depends on (to be ready first), or one of
+    its subtasks."""
+    key: str      # what people call it: PRJ-123
+    closed: bool  # the tracker counts it as resolved (YouTrack: `resolved` is set), whatever its state
+
+
+@dataclass(frozen=True)
 class IssueDetails:
     db_id: str
     key: str
@@ -101,6 +109,8 @@ class IssueDetails:
     writers: tuple[str, ...] = ()   # who reported it and who changed it last: the text may be theirs
     parent: str = ""                # the key of the ticket this one is a subtask of ("" when none)
     closed: bool = False            # the tracker counts it as resolved (YouTrack: `resolved` is set), whatever its state
+    depends_on: tuple[Dependency, ...] = ()  # the tickets this one depends on, in the tracker's order
+    subtasks: tuple[Dependency, ...] = ()    # its subtasks, in the tracker's order
 
 
 @dataclass(frozen=True)
@@ -135,7 +145,7 @@ class IssueTracker(Protocol):
     react (missing: a command the runner took gets no reaction, only what follows from it).
     edit_comment (missing: the comment that says the agent took a ticket is not kept up to date).
     mentions_bot (missing: no comment counts as mentioning the bot, so with the relevance classifier on every one is
-    asked about).
+    asked about). Links between tickets, issue()'s depends_on and subtasks (empty: no ticket waits for another).
     """
 
     name: str            # the service in health checks, metrics and events: "youtrack"
@@ -164,7 +174,9 @@ class IssueTracker(Protocol):
         assignee or the last editor. None when the history does not say: the issue is not taken.
         """
 
-    def issue(self, key: str) -> IssueDetails: ...
+    def issue(self, key: str) -> IssueDetails:
+        """The issue as it is now. Its depends_on and subtasks are optional (see above): a tracker that does not read
+        links leaves them empty."""
 
     def in_state(self, state: str) -> list[Issue]:
         """Every issue of the project in this state, with when it last changed. Optional: the code review uses it

@@ -104,6 +104,77 @@ def test_no_tags_on_no_check(cfg, secrets):
     assert not [c for c in check_youtrack(cfg, secrets, FakeYouTrack()) if c.name.startswith("youtrack.tags_on")]
 
 
+def test_youtrack_check_finds_the_link_types_dependencies_and_subtasks_are_read_by_in_one_read(cfg, secrets):
+    fake = FakeYouTrack()
+    results = {c.name: c for c in check_youtrack(cfg, secrets, fake)}
+    assert (results["youtrack.links.depend"].status, results["youtrack.links.depend"].detail) == ("ok", "Depend")
+    assert (results["youtrack.links.subtask"].status, results["youtrack.links.subtask"].detail) == ("ok", "Subtask")
+    [asked] = [r for r in fake.requests if r.url.path == "/api/issueLinkTypes"]
+    assert asked.url.params["fields"] == "name,directed"
+
+
+def test_youtrack_check_warns_without_a_depend_link_type(cfg, secrets):
+    """The runner works without it, so it is a warning, and it says what is lost."""
+    fake = FakeYouTrack()
+    fake.link_types.pop("Depend")
+    results = {c.name: c for c in check_youtrack(cfg, secrets, fake)}
+    found = results["youtrack.links.depend"]
+    assert found.status == "warn"
+    assert "no link type 'Depend'" in found.detail and "dependencies between tickets are not read" in found.detail
+    assert "Link types: Duplicate, Relates, Subtask" in found.detail
+    assert results["youtrack.links.subtask"].status == "ok"
+    assert not [n for n, c in results.items() if c.status == "fail"]
+
+
+def test_youtrack_check_warns_without_a_subtask_link_type(cfg, secrets):
+    """A feature's subtasks are not read then: one the agent built through them is ready only once resolved. Only a
+    warning, and Depend is still read."""
+    fake = FakeYouTrack()
+    fake.link_types.pop("Subtask")
+    results = {c.name: c for c in check_youtrack(cfg, secrets, fake)}
+    found = results["youtrack.links.subtask"]
+    assert found.status == "warn"
+    assert "no link type 'Subtask'" in found.detail and "a feature's subtasks are not read" in found.detail
+    assert "counts as ready only once it is resolved" in found.detail
+    assert "Link types: Depend, Duplicate, Relates" in found.detail
+    assert results["youtrack.links.depend"].status == "ok"
+    assert not [n for n, c in results.items() if c.status == "fail"]
+
+
+def test_youtrack_check_warns_when_subtask_is_not_directed(cfg, secrets):
+    fake = FakeYouTrack()
+    fake.link_types["Subtask"] = False
+    results = {c.name: c for c in check_youtrack(cfg, secrets, fake)}
+    found = results["youtrack.links.subtask"]
+    assert found.status == "warn"
+    assert "is not directed" in found.detail and "a feature's subtasks are not read" in found.detail
+    assert results["youtrack.links.depend"].status == "ok"
+
+
+def test_youtrack_check_warns_when_depend_is_not_directed(cfg, secrets):
+    """An undirected Depend does not say which ticket waits for which."""
+    fake = FakeYouTrack()
+    fake.link_types["Depend"] = False
+    found = {c.name: c for c in check_youtrack(cfg, secrets, fake)}["youtrack.links.depend"]
+    assert found.status == "warn"
+    assert "is not directed" in found.detail and "dependencies between tickets are not read" in found.detail
+
+
+def test_youtrack_check_warns_when_the_link_types_cannot_be_read_and_the_other_checks_stand(cfg, secrets):
+    """One failed read warns on both link types, each saying what is not known."""
+    fake = FakeYouTrack()
+    fake.fail["/api/issueLinkTypes"] = 404
+    results = {c.name: c for c in check_youtrack(cfg, secrets, fake)}
+    depend, subtask = results["youtrack.links.depend"], results["youtrack.links.subtask"]
+    assert depend.status == subtask.status == "warn"
+    assert "cannot read the link types" in depend.detail and "whether dependencies between tickets" in depend.detail
+    assert "cannot read the link types" in subtask.detail and "whether a feature's subtasks" in subtask.detail
+    assert secrets.tracker not in depend.detail + subtask.detail  # the fake echoes the Authorization header
+    assert len([r for r in fake.requests if r.url.path == "/api/issueLinkTypes"]) == 1
+    assert results["youtrack.tags.queue"].status == "ok" and "tracker.allowed_users.j.doe" in results
+    assert not [n for n, c in results.items() if c.status == "fail"]
+
+
 def test_youtrack_check_wrong_bot(cfg, secrets):
     results = {c.name: c for c in check_youtrack(cfg, secrets, FakeYouTrack(login="someone"))}
     assert results["youtrack.bot_user"].status == "fail"

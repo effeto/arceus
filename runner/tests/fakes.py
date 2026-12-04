@@ -35,6 +35,13 @@ class FakeYouTrack:
         self.bundles: dict[str, list[str]] = {}  # enum fields of the project besides State: name -> values in order
         self.archived: set[str] = set()  # values of `bundles` archived in the field's settings
         self.plain_fields: list[str] = []  # fields with no list of values (a text, a number)
+        # Link types as /api/issueLinkTypes lists them, name -> directed: YouTrack's own. A test takes Depend away or
+        # makes it undirected.
+        self.link_types: dict[str, bool] = {"Relates": False, "Depend": True, "Duplicate": True, "Subtask": True}
+        # Links between issues, (link type, source key, target key), oldest first. A directed type reads from the
+        # source: Depend "is required for" the target, Subtask "parent for" it. Each issue's `links` is built from
+        # them when it is read; see depend() and subtask().
+        self.links: list[tuple[str, str, str]] = []
 
     def attach(self, db_id: str, author: str, name: str, data: bytes, comment_id: str | None = None, *,
                mime: str = "", size: int | None = None, **extra) -> str:
@@ -55,6 +62,33 @@ class FakeYouTrack:
             if i["id"] == db_id:
                 i["updated"] = self.clock
 
+    def depend(self, n: int, m: int) -> None:
+        """ACME-n depends on ACME-m: m is required for n (Depend, m -> n)."""
+        self.links.append(("Depend", f"ACME-{m}", f"ACME-{n}"))
+
+    def subtask(self, c: int, p: int) -> None:
+        """ACME-c is a subtask of ACME-p (Subtask, p -> c). Its `parent` then says so too, as YouTrack's does."""
+        self.links.append(("Subtask", f"ACME-{p}", f"ACME-{c}"))
+
+    def _resolved(self, db_id: str) -> int | None:
+        """`resolved` as YouTrack gives it: set while the issue is in one of `resolved_states`, None otherwise."""
+        state = ((self.issue_fields.get(db_id) or {"State": {"name": "To Do"}}).get("State") or {}).get("name")
+        return self.clock if state in self.resolved_states else None
+
+    def _links(self, key: str) -> list[dict]:
+        """The issue's `links` as YouTrack gives them: an entry for each link type and direction (BOTH for one that is
+        not directed), empty ones too; each linked issue with its key and its own `resolved` now. An issue that is not
+        there is not listed, as YouTrack lists none the bot may not see."""
+        out = []
+        for name, directed in self.link_types.items():
+            for direction in ("OUTWARD", "INWARD") if directed else ("BOTH",):
+                keys = [t for kind, s, t in self.links if kind == name and s == key and direction != "INWARD"]
+                keys += [s for kind, s, t in self.links if kind == name and t == key and direction != "OUTWARD"]
+                ids = [(k, self._db_id(k)) for k in dict.fromkeys(keys)]
+                out.append({"direction": direction, "linkType": {"name": name},
+                            "issues": [{"id": d, "idReadable": k, "resolved": self._resolved(d)} for k, d in ids if d]})
+        return out
+
     def _write(self, request: httpx.Request) -> httpx.Response | None:
         path, method = request.url.path, request.method
         parts = path.split("/")
@@ -66,10 +100,15 @@ class FakeYouTrack:
             if method == "GET" and not rest:
                 issue = next(i for i in self.issues if i["id"] == db_id)
                 fields = self.issue_fields.setdefault(db_id, {"State": {"name": "To Do"}})
-                state = (fields.get("State") or {}).get("name")
-                return json_response({**issue, "description": issue.get("description", "Task description"),
-                                      "resolved": self.clock if state in self.resolved_states else None,
-                                      "customFields": [{"name": k, "value": v} for k, v in fields.items()]})
+                found = {**issue, "description": issue.get("description", "Task description"),
+                         "resolved": self._resolved(db_id),
+                         "customFields": [{"name": k, "value": v} for k, v in fields.items()]}
+                parents = [s for kind, s, t in self.links if kind == "Subtask" and t == issue["idReadable"]]
+                if parents:
+                    found["parent"] = {"issues": [{"idReadable": parents[0]}]}
+                if "links(" in request.url.params.get("fields", ""):
+                    found["links"] = self._links(issue["idReadable"])
+                return json_response(found)
             if method == "POST" and not rest:
                 for f in json.loads(request.content)["customFields"]:
                     if f["name"] == "State" and f["value"]["name"] not in self.states:  # as YouTrack answers it
@@ -190,6 +229,8 @@ class FakeYouTrack:
         if path == "/api/users":
             q = request.url.params.get("query")
             return json_response(self._page([{"login": u} for u in sorted(self.users) if u == q], request))
+        if path == "/api/issueLinkTypes":
+            return json_response(self._page([{"name": n, "directed": d} for n, d in self.link_types.items()], request))
         if path == "/api/issues":
             # The two searches the runner makes: the queue (the tag and To Do), and every issue in one state.
             q = request.url.params.get("query", "")

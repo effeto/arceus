@@ -25,6 +25,7 @@ from arceus_runner.console import files, links, status
 from arceus_runner.console.store import ConsoleError
 from arceus_runner.console.web import Ctx, Gone, page
 from arceus_runner.db import REVIEW_UNDER_WAY, ReviewStore
+from arceus_runner.texts import waiting_line
 
 SECTIONS = ("/tasks/",)
 LIST_LIMIT = 200
@@ -210,6 +211,8 @@ def gather(cfg: Config, key: str, config_path, now: float | None = None) -> dict
             review=(under_way.n, under_way.state) if under_way and state == "code_review" else None,
             fixes_waiting=taken and state == "code_review" and ex.fixes_waiting(store, key),
             ahead=_ahead(store, cfg) if state == "queued" else "",
+            waits_for=("; ".join(waiting_line(w) for w in store.dependency_waits().get(key, []))
+                       if state == "queued" else ""),
             reason=(task.reason or "") if taken else "",
             continue_until=_continue_until(cfg, task) if taken else "")
         why = ex.reason(facts)
@@ -274,6 +277,7 @@ def index(ctx: Ctx) -> Response:
     try:
         issue = links.issue_url(cfg)
         queue = [d.issue_key for d in store.accepted_untaken()]
+        waits = store.dependency_waits()
         rows = sorted(store.tasks(), key=lambda t: t.updated_at or "", reverse=True)
         total = len(rows)
         tasks = [{"key": t.task_id, "summary": t.summary, "state": t.state,
@@ -284,7 +288,8 @@ def index(ctx: Ctx) -> Response:
         store.close()
     known = {t["key"] for t in tasks}
     return ctx.render("tasks.html", title="Tasks", tasks=tasks, total=total, limit=LIST_LIMIT,
-                      queue=[{"key": k, "url": issue(k), "known": k in known} for k in queue])
+                      queue=[{"key": k, "url": issue(k), "known": k in known,
+                              "waits": [waiting_line(w) for w in waits.get(k, [])]} for k in queue])
 
 
 def routes() -> list[Route]:

@@ -7,7 +7,8 @@ import fcntl
 import json
 import os
 import sqlite3
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from arceus_runner.schema import MIGRATIONS
@@ -68,8 +69,19 @@ class TriggerDecision:
     order: tuple[tuple[str, str], ...] = ()
 
 
+@dataclass(frozen=True)
+class Waiting:
+    """A ticket a queued one waits for (dependencies.py), why it is not ready yet in words a person understands, and
+    the ticket whose link it is: the key of one of its parents, empty when the link is on the ticket itself."""
+    key: str
+    why: str
+    via: str = ""
+
+
 # runner_state's key for the queue's fields as the tracker last gave them (TaskStore.set_queue_order).
 QUEUE_ORDER = "queue_order"
+# runner_state's key for whom queued tickets wait for, as their turns last found it (TaskStore.set_dependency_waits).
+WAITING = "waiting"
 
 
 def _queue_snapshot(raw: str | None) -> tuple[list[str], dict[str, list[tuple[int | None, str]]]]:
@@ -377,6 +389,33 @@ class TaskStore(Store):
     def _queue_order_raw(self) -> str | None:
         row = self.conn.execute("SELECT value FROM runner_state WHERE key = ?", (QUEUE_ORDER,)).fetchone()
         return row[0] if row else None
+
+    def set_dependency_waits(self, waiting: dict[str, Sequence[Waiting]]) -> None:
+        """Whom tickets wait for, as their turns last found it (dependencies.py), for the console and the channel:
+        ticket key → each ticket it depends on that is not ready, its own first, as {key, why, via}. It replaces
+        what was there; not written again when nothing changed."""
+        value = {key: [asdict(w) for w in ws] for key, ws in waiting.items()}
+        found = self.state(WAITING)
+        if found is None or found[0] != value:
+            self.set_state(WAITING, value)
+
+    def dependency_waits(self) -> dict[str, list[Waiting]]:
+        """What set_dependency_waits last wrote, for the tickets queued now (accepted_untaken): ticket key → each
+        ticket it waits for, its own first. A ticket that left the queue or was taken since is not in it, whatever was
+        written of it. Nothing when none was written, and an entry that is not what set_dependency_waits writes is
+        left out. Not the tickets waiting on people (needs_input, security_hold): only those that wait for others."""
+        found = self.state(WAITING)
+        value = found[0] if found else None
+        if not isinstance(value, dict):
+            return {}
+        queued = {d.issue_key for d in self.accepted_untaken()}
+        out: dict[str, list[Waiting]] = {}
+        for key, items in value.items():
+            rows = [Waiting(str(w["key"]), str(w.get("why") or ""), str(w.get("via") or ""))
+                    for w in (items if isinstance(items, list) else []) if isinstance(w, dict) and w.get("key")]
+            if rows and key in queued:
+                out[str(key)] = rows
+        return out
 
     # -- what the runner says about itself (the console reads it) --
 

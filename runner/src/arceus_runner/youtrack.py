@@ -20,11 +20,16 @@ from pydantic import Field, field_validator
 from arceus_runner.checks import Check
 from arceus_runner.config import HttpConfig, IssueTrackerConfig, _url
 from arceus_runner.http import AuthError, ServiceClient, ServiceError
-from arceus_runner.integrations import Attachment, Comment, Issue, IssueDetails, Trigger, TrackerType
+from arceus_runner.integrations import Attachment, Comment, Dependency, Issue, IssueDetails, Trigger, TrackerType
 
 PAGE = 100
 UPLOAD_TIMEOUT = 120  # seconds: a recording is megabytes, more than the usual read timeout allows
 DOWNLOAD_SECONDS = 120  # one attachment, whole
+# YouTrack's own link types, by the names it ships them with. A directed one reads one way from each side: on a ticket,
+# Depend INWARD ("depends on") lists what it depends on, OUTWARD ("is required for") what depends on it; Subtask
+# OUTWARD ("parent for") lists its subtasks, INWARD ("subtask of") its parent.
+DEPEND = "Depend"
+SUBTASK = "Subtask"
 
 
 @dataclass(frozen=True)
@@ -89,6 +94,21 @@ def field_order(custom_fields: list[dict], names: Sequence[str]) -> tuple[tuple[
     return tuple(out)
 
 
+def linked(links: object, link_type: str, direction: str) -> list[dict]:
+    """From an issue's `links` (an entry for each link type and direction, empty ones too), the issues it is linked to
+    by `link_type` in `direction`, in YouTrack's order and each once. An issue without a key is left out; one the bot
+    may not see YouTrack does not list at all."""
+    found: dict[str, dict] = {}
+    for link in links if isinstance(links, list) else []:
+        if not isinstance(link, dict) or link.get("direction") != direction \
+                or (link.get("linkType") or {}).get("name") != link_type:
+            continue
+        for i in link.get("issues") or []:
+            if isinstance(i, dict) and i.get("idReadable"):
+                found.setdefault(i["idReadable"], i)
+    return list(found.values())
+
+
 class YouTrack:
     def __init__(self, client: ServiceClient):
         self.c = client
@@ -119,6 +139,11 @@ class YouTrack:
 
     def tag_names(self) -> set[str]:
         return {t["name"] for t in self.paged("/api/tags", {"fields": "id,name"}) if t.get("name")}
+
+    def link_types(self) -> dict[str, bool]:
+        """Every link type between issues by name, and whether it is directed (reads one way from each side)."""
+        return {t["name"]: bool(t.get("directed"))
+                for t in self.paged("/api/issueLinkTypes", {"fields": "name,directed"}) if t.get("name")}
 
     def user_exists(self, login: str) -> bool:
         params = {"fields": "login,banned", "query": login}
@@ -180,6 +205,8 @@ class YouTrackIssue:
     writers: tuple[str, ...] = ()  # who reported it and who changed it last: the text may be theirs
     parent: str = ""  # the issue this one is a subtask of
     resolved: bool = False  # YouTrack set `resolved`: the issue is in a state its project marks as resolved
+    depends_on: tuple[Dependency, ...] = ()  # its Depend INWARD issues, each resolved or not
+    subtasks: tuple[Dependency, ...] = ()  # its Subtask OUTWARD issues, each resolved or not
 
 
 def _value_names(value: object) -> list[str]:
@@ -206,14 +233,20 @@ class YouTrackWriter(YouTrack):
         data = self.c.get_json(
             f"/api/issues/{quote(issue_id)}",
             {"fields": "id,idReadable,summary,description,resolved,reporter(login),updater(login),"
-                       "customFields(name,value(name,login,text)),parent(issues(idReadable))"},
+                       "customFields(name,value(name,login,text)),parent(issues(idReadable)),"
+                       "links(direction,linkType(name),issues(idReadable,resolved))"},
         )
         fields = {f["name"]: _value_names(f.get("value")) for f in data.get("customFields") or [] if f.get("name")}
         writers = tuple(dict.fromkeys(u["login"] for u in (data.get("reporter"), data.get("updater"))
                                       if isinstance(u, dict) and u.get("login")))
         parents = [i.get("idReadable") for i in (data.get("parent") or {}).get("issues") or [] if i.get("idReadable")]
+        links = data.get("links")
         return YouTrackIssue(data["id"], data["idReadable"], data.get("summary") or "", data.get("description") or "",
-                             fields, writers, parents[0] if parents else "", data.get("resolved") is not None)
+                             fields, writers, parents[0] if parents else "", data.get("resolved") is not None,
+                             depends_on=tuple(Dependency(i["idReadable"], i.get("resolved") is not None)
+                                              for i in linked(links, DEPEND, "INWARD")),
+                             subtasks=tuple(Dependency(i["idReadable"], i.get("resolved") is not None)
+                                            for i in linked(links, SUBTASK, "OUTWARD")))
 
     def comments(self, issue_id: str) -> list[Comment]:
         fields = "id,text,created,author(login),deleted"
@@ -337,7 +370,7 @@ class YouTrackTracker:
     def issue(self, key: str) -> IssueDetails:
         i = self.api.issue(key)
         return IssueDetails(i.db_id, i.key, i.summary, i.description, (i.fields.get(self.cfg.state_field) or [""])[0],
-                            i.writers, i.parent, i.resolved)
+                            i.writers, i.parent, i.resolved, depends_on=i.depends_on, subtasks=i.subtasks)
 
     def tags(self, db_id: str) -> set[str]:
         return self.api.issue_tags(db_id)
@@ -431,7 +464,8 @@ def youtrack_client(cfg: YouTrackConfig, token: str, http: HttpConfig, transport
 
 
 def check_youtrack(c: YouTrackConfig, yt: YouTrack) -> list[Check]:
-    """Every mistake in the section on its own line: the token, the bot, the project, its states and tags."""
+    """Every mistake in the section on its own line: the token, the bot, the project, its states and tags, and the
+    link types a ticket's dependencies and subtasks are read by."""
     out: list[Check] = []
     try:
         me = yt.me()
@@ -508,6 +542,7 @@ def check_youtrack(c: YouTrackConfig, yt: YouTrack) -> list[Check]:
                              f"set when a ticket is {step}; create them in YouTrack"))
         else:
             out.append(Check(f"youtrack.tags_on.{step}", "ok", ", ".join(names)))
+    out += _link_checks(yt)
     return out
 
 
@@ -522,6 +557,39 @@ def _queue_order_check(name: str, field: dict | None, known: list[str]) -> Check
                                     f"({field.get('$type') or 'unknown type'}); name an enum or state field")
     names = [f"{v.get('name')}{' (archived)' if v.get('archived') else ''}" for v in sorted(values, key=_ordinal)]
     return Check(check, "ok", f"first {' > '.join(names)}, then tickets with no {name}")
+
+
+# The link types `check` looks for: its line, the type, which way it reads, what the runner reads by it, and what is
+# lost without it.
+LINK_CHECKS = (
+    ("youtrack.links.depend", DEPEND, "which ticket depends on which", "dependencies between tickets",
+     "a ticket is taken without waiting for those it depends on"),
+    ("youtrack.links.subtask", SUBTASK, "which ticket is a subtask of which", "a feature's subtasks",
+     "a feature the agent built through its subtasks counts as ready only once it is resolved"),
+)
+
+
+def _link_checks(yt: YouTrack) -> list[Check]:
+    """YouTrack's link types for "depends on" and for subtasks, directed, under the names it ships them with, from one
+    read of the link types. Without Depend the runner reads no dependencies between tickets; without Subtask no
+    feature's subtasks (a ticket's parent is read without it). Only warnings: everything else works without them."""
+    try:
+        types = yt.link_types()
+    except ServiceError as e:
+        return [Check(check, "warn", f"cannot read the link types ({e}), so it is not known whether {what} are read")
+                for check, _, _, what, _ in LINK_CHECKS]
+    return [_link_check(types, *link) for link in LINK_CHECKS]
+
+
+def _link_check(types: dict[str, bool], check: str, name: str, way: str, what: str, lost: str) -> Check:
+    if name not in types:
+        return Check(check, "warn", f"no link type {name!r}, so {what} are not read and {lost}; YouTrack ships it "
+                                    "under this name, so give a renamed one its name back. Link types: "
+                                    f"{', '.join(sorted(types))}")
+    if not types[name]:
+        return Check(check, "warn", f"link type {name!r} is not directed, so it does not say {way} and {what} are "
+                                    "not read")
+    return Check(check, "ok", name)
 
 
 def _build(cfg: YouTrackConfig, token: str, http: HttpConfig, transport=None) -> YouTrackTracker:

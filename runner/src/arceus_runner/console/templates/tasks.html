@@ -7,7 +7,7 @@
 <h2>Queued</h2>
 <ul class="rows">
   {% for q in queue %}
-  <li><span class="tag quiet">Queued</span><span class="what"><a href="/tasks/{{ q.key }}/">{{ q.key }}</a>{% if q.url %}<span class="note"><a href="{{ q.url }}" target="_blank" rel="noopener">The ticket<span class="external" aria-hidden="true">↗</span><span class="sr"> (opens in a new tab)</span></a></span>{% endif %}</span></li>
+  <li><span class="tag {{ 'wait' if q.waits else 'quiet' }}">Queued</span><span class="what"><a href="/tasks/{{ q.key }}/">{{ q.key }}</a>{% if q.waits or q.url %}<span class="note">{% if q.waits %}Waits for {{ q.waits|join("; ") }}{{ " · " if q.url }}{% endif %}{% if q.url %}<a href="{{ q.url }}" target="_blank" rel="noopener">The ticket<span class="external" aria-hidden="true">↗</span><span class="sr"> (opens in a new tab)</span></a>{% endif %}</span>{% endif %}</span></li>
   {% endfor %}
 </ul>
 {% endif %}

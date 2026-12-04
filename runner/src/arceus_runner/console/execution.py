@@ -97,6 +97,7 @@ class Facts:
     review: tuple[int, str] | None = None  # a code review of this ticket under way: (n, its state)
     fixes_waiting: bool = False      # people's comments on the MRs not sent to the agent yet
     ahead: str = ""                  # work the runner starts before a queued ticket, in words
+    waits_for: str = ""              # tickets a queued ticket depends on that were not ready on its last turn, in words
     reason: str = ""                 # the runner's own reason (a failure, a stop)
     stop_asked: bool = False         # a run someone asked to stop
     continue_until: str = ""         # a failed task a `/continue` on the ticket still resumes until then
@@ -110,7 +111,8 @@ def reason(f: Facts) -> dict:
     state = f.state
     if state in ("queued", "run:pending", "review:pending"):
         what = "It" if state == "queued" else "The run" if state.startswith("run:") else "The review"
-        # The runner's own gates, in its order (delivery.maybe_start, code_review, workspace_run.start).
+        # The runner's own gates (delivery.maybe_start, code_review, workspace_run.start), in its order but one: the
+        # tickets a queued one depends on are said ahead of the workspace and the work ahead, which it checks first.
         if f.mode != "live":
             return r("observe", "wait", "Queued, but the runner takes no work",
                      f"The runner is in mode: {f.mode}. {what} starts once it is live.")
@@ -122,6 +124,12 @@ def reason(f: Facts) -> dict:
             return r("health", "wait", "Queued, held by a failing health check",
                      "The runner starts no new work while a check fails or a service does not answer. Home says "
                      "which one and why.")
+        if f.waits_for:
+            # Before the workspace and the work ahead: once they are done, a ticket that waits still does not start.
+            return r("dependencies", "wait", "Queued: waiting for tickets it depends on",
+                     f"On its last turn these were not ready: {f.waits_for}. The runner checks again on the ticket's "
+                     "turn after each poll of the tracker and takes it once each of them is merged or resolved. To "
+                     "start it without them, remove the link in the tracker.")
         if f.holder:
             return r("workspace", "wait", "Queued for the workspace",
                      f"{f.holder} has the shared workspace. {what} starts once it is free.")

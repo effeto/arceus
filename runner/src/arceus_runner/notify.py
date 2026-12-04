@@ -19,10 +19,12 @@ questions in noise within the hour, and Slack takes about one message a second p
     a usage limit is out                 paused until the window resets             once per pause
     a question or held text waits        reminder, with the mention                 every question_reminder, in
                                                                                     working hours
-    nothing to take                      the queue is empty, what waits on people,  once per idle spell, after
-                                         what the agent can be given                idle_after, working hours only
+    nothing to take                      the queue is empty (or its tickets wait    once per idle spell, after
+                                         for tickets they depend on), what waits    idle_after, working hours only
+                                         on people, what the agent can be given
     a working day starts                 status: in work, waiting, in review,       once a working day
-                                         failed, queue
+                                         failed, queue (and how many of it wait
+                                         for tickets they depend on)
     health                               a check fails, a service is unreachable    on the change, and once when
                                          for service_down_after, and back           it is back
     the runner                           a tick failing                             at most once an hour
@@ -664,7 +666,9 @@ class Notifier:
         """Nothing to take: said once per idle spell, after idle_after of it in working hours, with what the agent can
         be given. Waiting on people (a question, a held text) or work ends the spell; not knowing (the queue
         unreadable, health keeping new work out) neither ends it nor counts toward it, so a tracker outage does not
-        start a new one. The daily status does not tell it: only the 💤 says what the agent can take."""
+        start a new one. The daily status does not tell it: only the 💤 says what the agent can take. Queued tickets
+        that wait for tickets they depend on are no work to take (loop.situation), so they keep the spell going and
+        the 💤 says they wait instead of calling the queue empty."""
         if situation == "unknown":
             return
         if situation != "idle":
@@ -691,14 +695,22 @@ class Notifier:
         if review and self.cfg.review_agent.enabled:
             waiting += f" `{esc(self.cfg.review_agent.command)}` on their ticket hands the review to the agent."
         tag = self.cfg.tracker.tags.queue
-        text = (f"💤 Nothing to take: the queue is empty. Add the `{esc(tag)}` tag to a ticket to start the agent."
-                f"{waiting}\n" + self.offer())
+        held = self.queued()[1]
+        nothing = (f"{held} queued ticket(s) wait for tickets they depend on and start by themselves once those are "
+                   f"merged or resolved. Add the `{esc(tag)}` tag to another ticket to start the agent." if held else
+                   f"the queue is empty. Add the `{esc(tag)}` tag to a ticket to start the agent.")
+        text = f"💤 Nothing to take: {nothing}{waiting}\n" + self.offer()
         key = f"idle_offer:{since:.0f}:{now:.0f}"
         with self.store.transaction():
             # Only while this spell lasts and the working day does: the sender checks both before it posts.
             self.put(key, "idle", ROUTINE, text,
                      live_while={"meta": "idle_since", "value": self.outbox.meta("idle_since"), "hours": True})
             self.outbox.set_meta("idle_told", key)
+
+    def queued(self) -> tuple[int, int]:
+        """How many tickets are queued, and how many of them wait for tickets they depend on, as their turns last
+        found it (runner_state `waiting`, which the runner writes before it tells the channel)."""
+        return len(self.store.accepted_untaken()), len(self.store.dependency_waits())
 
     def offer(self) -> str:
         return ("What the agent can take:\n" + "\n".join(f"• {line}" for line in self.can_do())
@@ -755,7 +767,7 @@ class Notifier:
         section("Failed in the last day", [t for t in self.store.tasks("failed")
                                            if t.failed_at_ms and now - t.failed_at_ms / 1000 < 86400],
                 lambda t: f" — {esc(clip(t.reason, 160))}")
-        queued = len(self.store.accepted_untaken())
+        queued, held = self.queued()
         if situation == "observe":
             lines.append("Observe mode: the runner watches the tracker and takes nothing.")
         elif not queue_known:
@@ -764,7 +776,8 @@ class Notifier:
             lines.insert(1, "_As runner.db last knew it: the tracker is not answering or a health check is failing._")
             lines.append("Queue: not known right now; new tickets are not being taken.")
         elif queued:
-            lines.append(f"Queue: {queued} ticket(s) waiting.")
+            lines.append(f"Queue: {queued} ticket(s) waiting"
+                         + (f", {held} of them for tickets they depend on." if held else "."))
         elif len(lines) == 1:
             lines.append("Nothing in work and nothing queued.")
         else:

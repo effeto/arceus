@@ -13,7 +13,8 @@ import pytest
 from arceus_runner import notify, outbox
 from arceus_runner.checks import Check
 from arceus_runner.config import Config
-from arceus_runner.db import ReviewStore as TaskStore
+from arceus_runner.db import ReviewStore as TaskStore, Waiting
+from arceus_runner.dependencies import NOT_THE_AGENTS
 from arceus_runner.events import EventLog
 from arceus_runner.notify import Notifier, Sender, clip_sentences
 from arceus_runner.slack import Webhook
@@ -862,6 +863,47 @@ def test_the_daily_status_goes_once_a_working_day(tmp_path):
     assert [x for x in bench.flush() if x.startswith("☀️")] == []
 
 
+def waits(store: TaskStore, *keys: str) -> None:
+    """The runner's last look found each of `keys` waiting for ACME-9, a ticket people work on (runner_state
+    `waiting`, as delivery.save_waiting writes it)."""
+    store.set_dependency_waits({key: [Waiting("ACME-9", NOT_THE_AGENTS)] for key in keys})
+
+
+def test_the_daily_status_counts_the_queued_tickets_that_wait_for_others(tmp_path):
+    bench = Bench(tmp_path)
+    for n in (1, 2, 3):
+        bench.store.record_trigger(f"ACME-{n}", f"tag-{n}", "j.doe", True, n)
+    bench.notifier.tick("working")
+    [daily] = [x for x in bench.flush() if x.startswith("☀️")]
+    assert "Queue: 3 ticket(s) waiting.\n" in daily  # the message's number follows on its own line
+    waits(bench.store, "ACME-1", "ACME-3", "ACME-8")  # ACME-8 left the queue since: not counted
+    bench.clock.t = datetime(2026, 10, 21, 6, 0, tzinfo=UTC)  # 09:00 the next day
+    bench.notifier.tick("working")
+    [daily] = [x for x in bench.flush() if x.startswith("☀️")]
+    assert "Queue: 3 ticket(s) waiting, 2 of them for tickets they depend on." in daily
+    assert "ACME-9" not in daily and "not taken by the agent" not in daily  # counted, not named
+    bench.close()
+
+
+def test_idle_with_only_tickets_that_wait_for_others_queued_says_so_once_and_not_that_the_queue_is_empty(b):
+    for n in (1, 2):
+        b.store.record_trigger(f"ACME-{n}", f"tag-{n}", "j.doe", True, n)
+    waits(b.store, "ACME-1", "ACME-2")
+    b.notifier.tick("idle")
+    b.clock.advance(minutes=16)
+    b.notifier.tick("idle")
+    [idle] = [x for x in b.flush() if "💤" in x]
+    assert idle.startswith("💤 Nothing to take: 2 queued ticket(s) wait for tickets they depend on and start by "
+                           "themselves once those are merged or resolved. Add the `agent` tag to another ticket to "
+                           "start the agent.")
+    assert "the queue is empty" not in idle and "What the agent can take:\n• `agent` tag on a ticket" in idle
+    for keys in (("ACME-1",), ("ACME-1", "ACME-2"), ()):  # what they wait for changes: the spell goes on, untold
+        waits(b.store, *keys)
+        b.clock.advance(hours=1)
+        b.notifier.tick("idle")
+    assert [x for x in b.flush() if "💤" in x] == []
+
+
 def test_the_daily_status_does_not_call_an_unread_queue_empty(tmp_path):
     bench = Bench(tmp_path)
     bench.notifier.tick("unknown")  # the tracker does not answer
@@ -1042,3 +1084,29 @@ def test_an_unreadable_queue_is_not_idle(lw):
     w.runner.tick()
     w.runner.health[f"service.{w.runner.tracker.client.name}"] = "warn"
     assert w.runner.situation() == "unknown"
+
+
+def test_in_the_loop_a_ticket_that_waits_for_others_makes_one_idle_notice_that_says_so(lw):
+    """Its turn finds it waiting after every poll, and what it waits for changes: the runner stays idle, and the
+    channel hears of it once."""
+    w = lw
+    w.tick()
+    drain(w)                                            # the day's status
+    w.yt.add_issue(1, ("a1", "j.doe", "+agent"))
+    for n in (20, 21):                                  # tickets people work on, never tagged for the agent
+        w.yt.add_issue(n)
+        w.yt.issue_tags[f"2-{n}"] = set()
+    w.yt.depend(1, 20)
+    for _ in range(3):
+        w.now += timedelta(minutes=10)
+        w.tick()
+        assert w.runner.situation() == "idle"
+    assert w.store.dependency_waits() == {"ACME-1": [Waiting("ACME-20", NOT_THE_AGENTS)]}
+    [idle] = [x for x in drain(w) if "💤" in x]
+    assert idle.startswith("💤 Nothing to take: 1 queued ticket(s) wait for tickets they depend on")
+    w.yt.depend(1, 21)                                  # someone links another one
+    for _ in range(3):
+        w.now += timedelta(minutes=10)
+        w.tick()
+    assert w.runner.situation() == "idle" and len(w.store.dependency_waits()["ACME-1"]) == 2
+    assert [x for x in drain(w) if "💤" in x] == []

@@ -16,7 +16,7 @@ from starlette.testclient import TestClient  # noqa: E402
 
 from arceus_runner.console import status  # noqa: E402
 from arceus_runner.console.web import create_app  # noqa: E402
-from arceus_runner.db import ReviewStore  # noqa: E402
+from arceus_runner.db import ReviewStore, Waiting  # noqa: E402
 from arceus_runner.metrics import Metrics  # noqa: E402
 from tests.test_console_auth import console_raw, console_settings, make_admin, post, register, signed_in, user_id  # noqa: E402
 
@@ -162,6 +162,33 @@ def test_no_runner_database_and_a_broken_config_each_say_so(world):
     world.settings.config_path.write_text(yaml.safe_dump(raw))
     page = home(world)
     assert "config.yaml has errors" in page and "mode" in page
+
+
+def test_a_queued_ticket_that_waits_is_marked_on_the_tile_and_a_queue_that_all_waits_is_not_said_to_start(world):
+    """What the runner last found on the tickets' turns (runner_state `waiting`): the tile names whom a ticket waits
+    for, keys only; the headline says the queue waits once every queued ticket does."""
+    world.metrics_text = metrics()
+    s = ReviewStore(world.db)
+    s.record_trigger("ACME-3", "tag-3", "ivan", True, 1)
+    s.record_trigger("ACME-5", "tag-5", "ivan", True, 2)
+    s.set_dependency_waits({"ACME-3": [Waiting("ACME-2", "in code review, not merged yet"),
+                                       Waiting("ACME-9", "queued for the agent", "ACME-4")],
+                            "ACME-7": [Waiting("ACME-2", "in code review, not merged yet")]})
+    s.close()
+    page = home(world)
+    assert ('<a href="/tasks/ACME-3/">ACME-3</a> (waits for ACME-2, ACME-9), <a href="/tasks/ACME-5/">ACME-5</a>'
+            in page)
+    assert "2 queued: the next one starts on the runner&#39;s next pass" in page
+    assert "not merged yet" not in page and "ACME-7" not in page  # only keys, and only of tickets still queued
+    s = ReviewStore(world.db)
+    s.set_dependency_waits({"ACME-3": [Waiting("ACME-2", "in code review, not merged yet")],
+                            "ACME-5": [Waiting("ACME-3", "queued for the agent")]})
+    s.close()
+    page = home(world)
+    assert "2 queued, each waiting for tickets it depends on" in page and "next pass" not in page
+    assert '<p class="headline wait">' in page
+    world.metrics_text = metrics(can_take=False)  # a failing check holds them all the same: that is said first
+    assert "2 queued, but new work is held while a health check fails" in home(world)
 
 
 def test_idle_and_observe_are_told_apart(world):

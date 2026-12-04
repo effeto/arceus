@@ -24,7 +24,8 @@ from pathlib import Path
 from arceus_runner import materials, media, platforms
 from arceus_runner.replies import unattributed
 from arceus_runner.config import Config
-from arceus_runner.db import REVIEW_UNDER_WAY, TaskStore, Task, TriggerDecision
+from arceus_runner.db import REVIEW_UNDER_WAY, TaskStore, Task, TriggerDecision, Waiting
+from arceus_runner.dependencies import Dependencies
 from arceus_runner.engine import Engine, EngineError, Reply
 from arceus_runner.events import EventLog
 from arceus_runner.gitops import HOME_BRANCH, Git, GitError
@@ -60,6 +61,7 @@ from arceus_runner.texts import (
     slugify,
     ticket_media_text,
     ticket_pieces,
+    waiting_line,
 )
 
 FAIL_REASONS = {
@@ -116,8 +118,9 @@ class Delivery(Questions, ResearchRuns, Journal):
         self.git = git
         self.now = now
         self._skipped: set[tuple[str, str]] = set()  # (issue key, tag event) not takeable: not tried again
-        # (issue key, tag event) the tracker would not let be read on its turn (a tag history or comments it
-        # refused): passed over until the tracker's next successful poll (retry_unreadable).
+        # (issue key, tag event) its turn did not take for now: the tracker would not let part of it be read (a tag
+        # history, comments, what it depends on), or it waits for tickets it depends on. Passed over until the
+        # tracker's next successful poll (retry_unreadable), then checked again on its turn.
         self._unreadable_now: set[tuple[str, str]] = set()
         # Issue key → (what was refused, the refusal) last said of it (issue_skipped), whichever read met it: the poll,
         # a ticket's turn or a claimed task's start. The same refusal is said once while it lasts: until that read
@@ -125,6 +128,13 @@ class Delivery(Questions, ResearchRuns, Journal):
         self._said_unreadable: dict[str, tuple[str, str]] = {}
         # Issue keys the tracker's polls could not read since the last whole one: not tried until the next one.
         self._poll_refused: set[str] = set()
+        # Whom a queued ticket waits for, and whether each is ready (dependencies.py): asked on its turn.
+        self.dependencies = Dependencies(tracker, store, events, cfg.tracker.bot_user)
+        # Issue key → the tag event it was queued by and what it waits for, as a turn of that queueing last found it
+        # (task_waiting said so): kept until a turn finds it free or the ticket is let go, so a poll that makes it due
+        # again does not make it work to take (has_work_to_take). A newer tag event is a new queueing: its first turn
+        # says task_waiting again, and it is work to take until that turn.
+        self.waiting: dict[str, tuple[str, tuple[Waiting, ...]]] = {}
         self._gone: set[str] = set()  # issue keys the tracker answered 404 for: deleted, never asked for again
         # Claimed tasks set aside (workspace.set_aside) that the last whole poll made due to be read again.
         self._claims_due: set[str] = set()
@@ -175,10 +185,31 @@ class Delivery(Questions, ResearchRuns, Journal):
         key = (decision.issue_key, decision.tag_activity_id)
         return key in self._skipped or key in self._unreadable_now or decision.issue_key in self._poll_refused
 
+    def has_work_to_take(self) -> bool:
+        """Whether the queue holds work to take, for the cleanup and the channel: a ticket not passed over (skipped)
+        that a turn of the same queueing did not last find waiting for tickets it depends on. One that waits stays no
+        work to take once a poll made it due to be checked again, until its turn finds otherwise."""
+        return any(not self.skipped(d) and self.waiting.get(d.issue_key, ("",))[0] != d.tag_activity_id
+                   for d in self.store.accepted_untaken())
+
+    def let_go(self, decision: TriggerDecision) -> bool:
+        """Whether its turn let the queued ticket go for good (_not_taken: no longer queued, the tag set again since or
+        its author no longer allowed, the ticket gone): never tried again, though accepted_untaken still lists it, so
+        it is not in the agent's queue for a ticket that depends on it (dependencies.py)."""
+        return (decision.issue_key, decision.tag_activity_id) in self._skipped or decision.issue_key in self._gone
+
+    def save_waiting(self) -> None:
+        """Whom tickets wait for, as their turns last found it, for the console and the channel (runner_state
+        `waiting`, TaskStore.set_dependency_waits). Written as it is, a ticket whose decision left the queue without its
+        turn coming again included: TaskStore.dependency_waits gives only those still queued. Written when it
+        changed."""
+        self.store.set_dependency_waits({key: waiting for key, (_, waiting) in self.waiting.items()})
+
     def retry_unreadable(self, refused: set[str]) -> None:
-        """The tracker answered a whole poll: the tickets it would not let be read are tried again on their turn, and
-        claimed tasks set aside for the same reason are read again once the workspace is free. `refused`: the
-        tickets this poll itself could not read, which wait for the next one without being asked again now."""
+        """The tracker answered a whole poll: the tickets it would not let be read, and those that wait for tickets
+        they depend on, are tried again on their turn, and claimed tasks set aside for a refusal are read again once
+        the workspace is free. `refused`: the tickets this poll itself could not read, which wait for the next one
+        without being asked again now."""
         self._unreadable_now.clear()
         self._claims_due = set(self.workspace.set_aside)
         self._poll_refused = set(refused)
@@ -226,6 +257,8 @@ class Delivery(Questions, ResearchRuns, Journal):
                                              f"{f'by {now.author}' if now and now.author else 'by someone unknown'}")
         if now.author not in c.allowed_users:
             return self._not_taken(decision, f"{now.author} is no longer in allowed_users")
+        if self._held_by_dependencies(decision, details):
+            return False
         known = self.store.task(details.key)
         taken_over = known is not None and known.people_work
         if taken_over and (known.state == "security_hold"
@@ -279,6 +312,7 @@ class Delivery(Questions, ResearchRuns, Journal):
     def _not_taken(self, decision: TriggerDecision, reason: str) -> bool:
         self._skipped.add((decision.issue_key, decision.tag_activity_id))
         self._said_unreadable.pop(decision.issue_key, None)
+        self.waiting.pop(decision.issue_key, None)
         self.events.emit("task_not_taken", task_id=decision.issue_key, reason=reason)
         return False
 
@@ -289,9 +323,34 @@ class Delivery(Questions, ResearchRuns, Journal):
         self.say_unreadable(decision.issue_key, resource, what, error)
         return False
 
+    def _held_by_dependencies(self, decision: TriggerDecision, details: IssueDetails) -> bool:
+        """Whether the ticket waits for tickets it depends on that are not ready (dependencies.py), or the tracker
+        refuses to say: either way the next ticket goes now and this one is checked again after the tracker's next
+        successful poll. task_waiting names what it waits for once per queueing (tag event), and again when that list
+        changes; the ticket is told once per queueing, and again for one it waits for that it was not told of
+        (Dependencies.tell)."""
+        try:
+            waiting = self.dependencies.waiting(details, self.let_go)
+        except BadRequest as e:
+            self._not_readable(decision, "dependencies", "its dependencies cannot be read", e)
+            return True
+        self.readable(decision.issue_key, "dependencies")
+        if not waiting:
+            self.waiting.pop(decision.issue_key, None)
+            return False
+        self._unreadable_now.add((decision.issue_key, decision.tag_activity_id))
+        keys = [w.key for w in waiting]
+        tag, was = self.waiting.get(decision.issue_key, ("", ()))
+        if tag != decision.tag_activity_id or keys != [w.key for w in was]:
+            self.events.emit("task_waiting", task_id=decision.issue_key, waiting_for=keys,
+                             reason="; ".join(waiting_line(w) for w in waiting))
+        self.waiting[decision.issue_key] = (decision.tag_activity_id, waiting)
+        self.dependencies.tell(details, decision.author, decision.tag_activity_id, waiting)
+        return True
+
     def say_unreadable(self, key: str, resource: str, what: str, error: Exception) -> None:
         """`issue_skipped` for a refusal of the tracker to read `resource` of the ticket (issue, tags, history,
-        materials), once while the same refusal lasts, from whichever read met it."""
+        dependencies, materials), once while the same refusal lasts, from whichever read met it."""
         if self._said_unreadable.get(key, ("", ""))[1] != str(error):
             self._said_unreadable[key] = (resource, str(error))
             self.events.emit("issue_skipped", task_id=key, reason=f"{what} ({error})")

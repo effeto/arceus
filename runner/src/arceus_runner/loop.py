@@ -182,6 +182,9 @@ class Runner:
         # the first pass, so a failed first read of the tracker cannot leave the queue in an order nobody asked for.
         if store.forget_queue_order(cfg.tracker.queue_order):
             events.emit("queue_order_reset", fields=cfg.tracker.queue_order)
+        # Whom queued tickets wait for is known again only once their turns come: what the last process wrote is
+        # dropped, so the console and the channel do not show it as now.
+        store.set_dependency_waits({})
 
     # -- health -------------------------------------------------------------
 
@@ -380,6 +383,7 @@ class Runner:
             for agent in self.background:
                 agent.start(can_take)  # a queued test run or architecture review, before a new ticket too
             self.delivery.maybe_start(can_take)
+            self.delivery.save_waiting()  # whom the queued tickets wait for, for the console and the channel
         elif local_due:
             self.clean_up(False, started)  # observe: nothing runs; the pass only reports
         if self.cleanup and local_due:
@@ -422,7 +426,7 @@ class Runner:
             return
         holder = self._holder()
         waiting = bool(self.delivery and can_take and (
-            any(not self.delivery.skipped(d) for d in self.store.accepted_untaken())
+            self.delivery.has_work_to_take()
             or self.delivery._continues_waiting()
             or self.delivery.workspace.others_waiting()
             or (hasattr(self.store, "has_pending_review") and self.store.has_pending_review())))
@@ -478,8 +482,7 @@ class Runner:
             return "working"
         if self.health.get(f"service.{self.tracker.client.name}") != "ok" or not self.can_take():
             return "unknown"
-        if any(not self.delivery.skipped(d) for d in self.store.accepted_untaken()) \
-                or self.delivery.workspace.others_waiting():
+        if self.delivery.has_work_to_take() or self.delivery.workspace.others_waiting():
             return "working"  # taken on this tick or the next
         if self.store.tasks("needs_input", "security_hold"):
             return "waiting"

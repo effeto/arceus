@@ -18,7 +18,7 @@
     <h2>Queue</h2>
     {% if db.error %}<p class="value unknown">Unknown</p>{% else %}
     <p class="value">{{ db.queue|length }}</p>
-    <p class="note">{% if db.queue %}{% for k in db.queue[:4] %}<a href="/tasks/{{ k }}/">{{ k }}</a>{{ ", " if not loop.last }}{% endfor %}{% if db.queue|length > 4 %} and {{ db.queue|length - 4 }} more{% endif %}{% if s.can_take is false %} · held{% endif %}{% else %}tickets tagged and not taken yet{% endif %}</p>
+    <p class="note">{% if db.queue %}{% for k in db.queue[:4] %}<a href="/tasks/{{ k }}/">{{ k }}</a>{% if db.waits.get(k) %} (waits for {{ db.waits[k]|join(", ") }}){% endif %}{{ ", " if not loop.last }}{% endfor %}{% if db.queue|length > 4 %} and {{ db.queue|length - 4 }} more{% endif %}{% if s.can_take is false %} · held{% endif %}{% else %}tickets tagged and not taken yet{% endif %}</p>
     {% endif %}
   </section>
   <section class="tile">

@@ -1,8 +1,9 @@
 """What the home page shows: the factory now, from what the runner leaves behind.
 
 Two sources, each of which can be missing, and each missing one is said, never shown as fine:
-- runner.db, read-only: the tickets in work, waiting on people, the queue, the background runs, the findings, and
-  the health checks with their detail as the runner last wrote them (runner_state `health`);
+- runner.db, read-only: the tickets in work, waiting on people, the queue with whom a queued ticket waits for as its
+  turn last found it (runner_state `waiting`), the background runs, the findings, and the health checks with their
+  detail as the runner last wrote them (runner_state `health`);
 - the runner's metrics on localhost (metrics.py): whether it answers, when it last finished a pass, the checks'
   status now, subscription usage. Until its first pass ends, a runner that answers knows none of these yet.
 """
@@ -142,6 +143,7 @@ def read_store(cfg: Config, issue_url=None) -> dict:
             "review": [_task(t, issue_url) for t in review],
             "failed": [_task(t, issue_url) for t in failed],
             "queue": queue,
+            "waits": {key: [w.key for w in ws] for key, ws in store.dependency_waits().items()},
             "runs": [{"kind": r.kind, "n": r.n, "state": r.state, "holds": r.state in RUN_HOLDS,
                       "label": RUN_WORDS[r.kind][0], "doing": RUN_WORDS[r.kind][1], "since": r.started_at or r.created_at,
                       "stop": bool(r.stop_requested), "by": r.requested_by} for r in under_way],
@@ -206,6 +208,9 @@ def snapshot(cfg: Config, issue_url=None, now: float | None = None) -> dict:
         tone, words = "busy", f"{r['doing']}, run {r['n']}"
     elif db["queue"] and m.can_take is False:
         tone, words = "wait", f"{len(db['queue'])} queued, but new work is held while a health check fails"
+    elif db["queue"] and len(db["waits"]) == len(db["queue"]):
+        n = len(db["queue"])
+        tone, words = "wait", f"{n} queued, {'each ' if n != 1 else ''}waiting for tickets it depends on"
     elif db["queue"]:
         tone, words = "busy", f"{len(db['queue'])} queued: the next one starts on the runner's next pass"
     elif db["waiting"]:

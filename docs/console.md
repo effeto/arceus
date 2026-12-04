@@ -110,8 +110,9 @@ While the console is on, the runner serves no report pages of its own on `qa.por
 ## Home
 
 What the factory does now, in one line at the top: working on a ticket (and which), running a platform test or
-an architecture review, idle, waiting on people, held by a failing health check, observing, or that the runner
-does not answer. Under it: whether the runner answers and when it last finished a pass, the queue, the tickets
+an architecture review, idle, waiting on people, held by a failing health check, queued tickets that all wait for
+tickets they depend on, observing, or that the runner does not answer. Under it: whether the runner answers and
+when it last finished a pass, the queue (a ticket that waits for tickets it depends on names them), the tickets
 waiting on people, those in code review, what runs now, the latest test run and architecture review, the health
 checks that fail with their reason, and Claude's and Codex's subscription usage. Every ticket's key opens its page
 under **Tasks**, every run its page under **Test runs**, **Architecture** or **Advisory triage**.
@@ -123,13 +124,17 @@ runner that has not finished its first pass ("starting"), a pass that ended more
 ## Tasks
 
 **Tasks** lists the tickets the runner has queued and every task it has taken, newest change first: development,
-research, and people's merge requests it was asked to review. A ticket opens at `/tasks/<KEY>/` and shows:
+research, and people's merge requests it was asked to review. A queued ticket that waits for tickets it depends on
+says for which, and why each is not ready. A ticket opens at `/tasks/<KEY>/` and shows:
 
-- **Why it is where it is**, in words: queued (and behind what), held by a failing health check, an engine restart
-  or mode `observe`, the agent working, the checks or Codex at work, a subscription window used up (always the
-  whole factory's, never this task's spend), opening merge requests, waiting for an answer on the ticket, held by
-  the security screen, waiting for people to merge, failed (with the reason, and until when `/continue` resumes it),
-  stopped, done.
+- **Why it is where it is**, in words: queued (and behind what, or waiting for tickets it depends on: each with why
+  it is not ready and the parent the link is on when it is a parent's, as the ticket's last turn found them, in the
+  words of the ticket's comment), held by a failing health check, an engine restart or mode `observe`, the agent
+  working, the checks or Codex at work, a subscription window used up (always the whole factory's, never this
+  task's spend), opening merge requests, waiting for an answer on the ticket, held by the security screen, waiting
+  for people to merge, failed (with the reason, and until when `/continue` resumes it), stopped, done. Whom a
+  ticket waits for is known again only once its turn comes after the runner restarts: until then it reads as
+  queued.
 - **The agent's question**, whole, with its options, beside a link to the ticket where it is answered.
 - **Now:** the engine's step and since when, when the agent last wrote anything, and whether the runner answers.
 - **Limits:** the time left to answer before `needs_input_fail_after` ("no deadline" for the agent's conclusion
