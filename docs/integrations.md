@@ -40,7 +40,7 @@ Jira, GitHub or anything else can be added without touching the runner's flow:
 What every implementation has to keep:
 
 - **`trigger()` is the security boundary.** The runner starts work only when the person who put the `queue` tag on is in `allowed_users`. Return the author of that change as the tracker's own history records it, never the reporter, the assignee or the last editor. If the history does not say, return `None`: the issue is then not taken.
-- **Requests go through `http.ServiceClient`.** It gives the service its own pause and backoff, and raises the errors the flow handles (`AuthError`, `NotFound`, `BadRequest`, `TransientError`).
+- **Requests go through `http.ServiceClient`.** It gives the service its own pause and backoff, and raises the errors the flow handles (`AuthError`, `NotFound`, `BadRequest`, `TransientError`). Read an answer's JSON with its `get_json` or with `http.json_body`, never `resp.json()`: half an emoji, which JSON may escape on its own, then comes in as U+FFFD instead of failing every later write of the text.
 - **Writes are safe to repeat.** The runner journals each write and repeats it after a crash. Its comments carry a marker it looks for before posting again, so `comments()` and `notes()` must return the bot's own comments with their text intact.
 - **Ids are opaque.** Numbers or strings, the runner stores them and hands them back.
 

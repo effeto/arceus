@@ -5,9 +5,9 @@ from datetime import date
 import httpx
 
 from arceus_runner.checks import _guard, check_tracker
-from arceus_runner.gitlab import GitLab, check_gitlab, gitlab_client
+from arceus_runner.gitlab import GitLab, GitLabReview, check_gitlab, gitlab_client
 from arceus_runner.integrations import build_tracker
-from arceus_runner.youtrack import YouTrack, query_value, youtrack_client
+from arceus_runner.youtrack import YouTrack, YouTrackWriter, query_value, youtrack_client
 
 from .fakes import FakeGitLab, FakeYouTrack
 
@@ -33,6 +33,33 @@ def test_more_than_42_issues_are_all_read(cfg, secrets):
     assert len([r for r in fake.requests if r.url.path == "/api/issues"]) == 3
     q = fake.requests[0].url.params["query"]
     assert q == "project: {ACME} tag: {agent} State: {To Do} sort by: created asc"
+
+
+def test_text_from_youtrack_and_gitlab_comes_in_as_utf8_can_hold_it(cfg, secrets):
+    """Half an emoji each service's JSON escapes on its own (a lone surrogate in Python) is U+FFFD in what the clients
+    read: a ticket's summary in the queue and in its details, its description and comments, a merge request's
+    description and its notes."""
+    tracker = FakeYouTrack()
+    db_id = tracker.add_issue(1, ("a1", "j.doe", "+agent"))
+    tracker.issues[-1].update(summary="Login \ud83d", description="Fix it \ud83d")
+    tracker.comment(db_id, "j.doe", "And this \ud83d")
+    youtrack = YouTrackWriter(youtrack_client(cfg.tracker, secrets.tracker, cfg.http,
+                                              transport=httpx.MockTransport(tracker)))
+    [queued] = youtrack.queued_issues("ACME", "agent", "State", "To Do")
+    issue = youtrack.issue(db_id)
+    [comment] = youtrack.comments(db_id)
+    assert (queued.summary, issue.summary, issue.description, comment.text) == (
+        "Login \ufffd", "Login \ufffd", "Fix it \ufffd", "And this \ufffd")
+
+    host = FakeGitLab()
+    gitlab = GitLabReview(gitlab_client(cfg.code_host, secrets.code_host, cfg.http, transport=httpx.MockTransport(host)))
+    mr = gitlab.create_mr(100, source_branch="agent/ACME-1-login", target_branch="main", title="ACME-1: Login",
+                          description="Done", label="agent")
+    host.mr(mr.iid)["description"] = "Done, and a person's word \ud83d"
+    host.note(mr.iid, "reviewer", "@acme-agent-bot Rename it \ud83d")
+    [note] = gitlab.notes(100, mr.iid, mr.url)
+    assert (gitlab.description(100, mr.iid), note.body) == (
+        "Done, and a person's word \ufffd", "@acme-agent-bot Rename it \ufffd")
 
 
 def test_query_value_refuses_braces():

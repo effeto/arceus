@@ -30,7 +30,7 @@ from arceus_runner.engine import Engine, EngineError, Reply
 from arceus_runner.events import EventLog
 from arceus_runner.gitops import HOME_BRANCH, Git, GitError
 from arceus_runner.progress import Liveness, task_key
-from arceus_runner.http import BadRequest, NotFound, ServiceError
+from arceus_runner.http import BadRequest, NotFound, ServiceError, encodable
 from arceus_runner.journal import Journal
 from arceus_runner.integrations import (
     CodeHost,
@@ -1356,7 +1356,8 @@ class Delivery(Questions, ResearchRuns, Journal):
 def refusal_words(e: ServiceError) -> str:
     """What a service said when it refused a request, for people: the message in its JSON body (YouTrack's
     `error_description`, a `message` or an `error`), else the body, else the error. The body is only its start
-    (http.py keeps 500 characters), so a cut-off JSON is read for the message too."""
+    (http.py keeps 500 characters), so a cut-off JSON is read for the message too. The message is made encodable
+    (http.encodable) as the services' JSON is: half an emoji escaped in it would fail the comment that quotes it."""
     body = (e.body or "").strip()
     try:
         data = json.loads(body)
@@ -1372,5 +1373,5 @@ def refusal_words(e: ServiceError) -> str:
             except ValueError:
                 value = None
         if isinstance(value, str) and value.strip():
-            return value.strip()
+            return encodable(value.strip())
     return body or str(e)

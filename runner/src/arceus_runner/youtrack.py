@@ -19,7 +19,7 @@ from pydantic import Field, field_validator
 
 from arceus_runner.checks import Check
 from arceus_runner.config import HttpConfig, IssueTrackerConfig, _url
-from arceus_runner.http import AuthError, ServiceClient, ServiceError
+from arceus_runner.http import AuthError, ServiceClient, ServiceError, json_body
 from arceus_runner.integrations import Attachment, Comment, Dependency, Issue, IssueDetails, Trigger, TrackerType
 
 PAGE = 100
@@ -280,7 +280,7 @@ class YouTrackWriter(YouTrack):
     def add_comment(self, issue_id: str, text: str) -> tuple[str, int]:
         resp = self.c.request("POST", f"/api/issues/{quote(issue_id)}/comments", params={"fields": "id,created"},
                               json={"text": text})
-        data = resp.json()
+        data = json_body(resp)
         return data["id"], int(data.get("created") or 0)
 
     def update_comment(self, issue_id: str, comment_id: str, text: str) -> None:
