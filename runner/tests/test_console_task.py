@@ -323,6 +323,26 @@ def test_a_queued_ticket_the_runner_has_not_taken_opens_as_queued(w):
     page(w, "/tasks/ACME-21/", 404)
 
 
+def test_a_ticket_the_runner_let_go_on_its_turn_is_not_shown_as_queued(w):
+    """Its turn let the decision go for good (TaskStore.mark_let_go, as the runner writes it): not in the list's
+    queue, and without a task no page; one people's merge requests were reviewed for opens as its review. Tagged
+    again, it is queued again."""
+    w.store.record_trigger("ACME-20", "tag-1", "ivan", True, 1)
+    w.store.record_trigger("ACME-21", "tag-2", "ivan", True, 2)
+    task(w.store, "ACME-3", "code_review", kind="review")
+    w.store.record_trigger("ACME-3", "tag-3", "ivan", True, 3)
+    for key, tag in (("ACME-20", "tag-1"), ("ACME-3", "tag-3")):
+        w.store.mark_let_go(key, tag, "2026-10-20T07:00:00+00:00")
+    html = page(w, "/tasks/")
+    queue = html.split("<h2>Queued</h2>")[1].split("<h2>Taken</h2>")[0]
+    assert re.findall(r'href="/tasks/([A-Z0-9-]+)/"', queue) == ["ACME-21"]
+    page(w, "/tasks/ACME-20/", 404)
+    html = page(w, "/tasks/ACME-3/")
+    assert 'data-reason="next_pass"' not in html and "Queued" not in html
+    w.store.record_trigger("ACME-20", "tag-4", "ivan", True, 4)     # someone on the list tags it again
+    assert 'data-reason="next_pass"' in page(w, "/tasks/ACME-20/")
+
+
 # -- freshness --------------------------------------------------------------------------------------------------------
 
 def test_figures_of_a_stuck_runner_are_marked_out_of_date_and_a_finished_task_never_is(w):

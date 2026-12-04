@@ -705,3 +705,14 @@ MIGRATIONS.append(
     ALTER TABLE tasks ADD COLUMN attempt_pause TEXT;
     """
 )
+
+
+MIGRATIONS.append(
+    # 28: when a queued ticket's turn let its decision go for good (Delivery._not_taken: no longer queued, the tag set
+    # again since or its author no longer allowed, the ticket gone). Such a decision is out of the queue for the
+    # runner, the console and the channel alike, after a restart too, and its turn does not come again: the ticket is
+    # queued again only by a new tag event, which is a decision of its own. A decision of an older runner is not let go.
+    """
+    ALTER TABLE trigger_decisions ADD COLUMN let_go_at TEXT;
+    """
+)

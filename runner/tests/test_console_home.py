@@ -192,6 +192,29 @@ def test_a_queued_ticket_that_waits_is_marked_on_the_tile_and_a_queue_that_all_w
     assert "2 queued, but new work is held while a health check fails" in home(world)
 
 
+def test_a_ticket_the_runner_let_go_on_its_turn_is_neither_on_the_tile_nor_in_the_headline(world):
+    """Its turn let the decision go for good (TaskStore.mark_let_go, as the runner writes it): the queue is what the
+    runner may still take. Tagged again, the ticket is queued again."""
+    world.metrics_text = metrics()
+    s = ReviewStore(world.db)
+    s.record_trigger("ACME-3", "tag-3", "ivan", True, 1)
+    s.mark_let_go("ACME-3", "tag-3", "2026-10-20T07:00:00+00:00")
+    s.close()
+    page = home(world)
+    assert "Idle: nothing is queued" in page and "ACME-3" not in page and "queued:" not in page
+    s = ReviewStore(world.db)
+    s.record_trigger("ACME-5", "tag-5", "ivan", True, 2)
+    s.close()
+    page = home(world)
+    assert "1 queued: the next one starts on the runner&#39;s next pass" in page and "ACME-3" not in page
+    s = ReviewStore(world.db)
+    s.record_trigger("ACME-3", "tag-3b", "ivan", True, 3)  # someone on the list tags it again
+    s.close()
+    page = home(world)
+    assert "2 queued: the next one starts on the runner&#39;s next pass" in page
+    assert '<a href="/tasks/ACME-5/">ACME-5</a>, <a href="/tasks/ACME-3/">ACME-3</a>' in page
+
+
 def test_idle_and_observe_are_told_apart(world):
     world.metrics_text = metrics()
     ReviewStore(world.db).close()

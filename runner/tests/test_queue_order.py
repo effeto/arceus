@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from arceus_runner.config import Config
 from arceus_runner.db import QUEUE_ORDER, ReviewStore
+from arceus_runner.metrics import Metrics
 from arceus_runner.youtrack import YouTrack, field_order, youtrack_client
 
 from .conftest import example_raw
@@ -505,6 +506,115 @@ def test_the_order_is_written_only_when_it_changed(tmp_path):
     assert store.state(QUEUE_ORDER) == (first[0], "2000-01-01")
     store.set_queue_order(["Priority"], {"ACME-1": ((0, "Show-stopper"),)})
     assert store.state(QUEUE_ORDER)[0]["issues"] == {"ACME-1": [[0, "Show-stopper"]]}
+    store.close()
+
+
+# -- a ticket its turn lets go ----------------------------------------------------------------------------------------
+
+def queued(w: World) -> list[str]:
+    return [d.issue_key for d in w.store.accepted_untaken()]
+
+
+def not_taken(w: World, key: str) -> list[dict]:
+    return [e for e in w.events_named("task_not_taken") if e["task_id"] == key]
+
+
+def queue_length(w: World) -> float | None:
+    """The queue as Grafana reads it (runner_queue_length)."""
+    m = Metrics()
+    m.update(w.runner)
+    return m.registry.get_sample_value("runner_queue_length")
+
+
+# How people take ACME-2 out of the queue before its turn.
+def untag(w: World) -> None:
+    w.yt.issue_tags["2-2"].discard("agent")
+
+
+def move_on(w: World) -> None:
+    w.yt.issue_fields["2-2"]["State"] = {"name": "In Progress"}
+
+
+def delete(w: World) -> None:
+    w.yt.fail["/api/issues/ACME-2"] = 404               # the search may still list it
+
+
+@pytest.mark.parametrize("let_go,why", [(untag, "no longer queued"), (move_on, "no longer queued"),
+                                        (delete, "the ticket is gone")])
+def test_a_ticket_its_turn_lets_go_leaves_the_queue_once_and_a_restart_does_not_bring_it_back(w, let_go, why):
+    """ACME-2 is queued while ACME-1 works; before its turn people take the tag off, move it on or delete it. Its turn
+    lets it go once: out of the queue the console, the channel and Grafana read, and no work to take. A restart
+    neither queues it again nor says it again."""
+    take(w)
+    queue(w, 2, 100)
+    w.tick()
+    assert queued(w) == ["ACME-2"] and queue_length(w) == 1
+    let_go(w)
+    stops(w, "ACME-1")                                  # the workspace is free: ACME-2's turn
+    [event] = not_taken(w, "ACME-2")
+    assert why in event["reason"]
+    assert queued(w) == [] and queue_length(w) == 0 and not w.runner.delivery.has_work_to_take()
+    w.restart()
+    for _ in range(3):
+        w.tick()
+    assert queued(w) == [] and queue_length(w) == 0 and not w.runner.delivery.has_work_to_take()
+    assert len(not_taken(w, "ACME-2")) == 1 and claimed(w) == ["ACME-1"] and w.store.task("ACME-2") is None
+
+
+def test_a_ticket_whose_tag_author_left_the_list_is_let_go_once_across_restarts(w):
+    """allowed_users is config: a restart reads it. ACME-2, queued by a.smith before, is let go on its turn once she
+    is off the list, and stays out of the queue through the next restart."""
+    take(w)
+    w.yt.add_issue(2, ("q2", "a.smith", "+agent"))
+    w.tick()
+    assert queued(w) == ["ACME-2"]
+    w.cfg = w.cfg.model_copy(update={"tracker": w.cfg.tracker.model_copy(update={"allowed_users": ["j.doe"]})})
+    w.restart()
+    stops(w, "ACME-1")
+    [event] = not_taken(w, "ACME-2")
+    assert "a.smith is no longer in allowed_users" in event["reason"]
+    assert queued(w) == [] and not w.runner.delivery.has_work_to_take()
+    w.restart()
+    for _ in range(3):
+        w.tick()
+    assert queued(w) == [] and len(not_taken(w, "ACME-2")) == 1 and claimed(w) == ["ACME-1"]
+
+
+def test_a_ticket_let_go_comes_back_only_with_a_new_tag_and_is_then_taken(w):
+    """Moved back to To Do with its old tag still on, ACME-2 stays out of the queue, also after a restart: nothing
+    brings it back by itself. Tagged again by someone on the list, it is a new decision: queued and taken."""
+    take(w)
+    db_id = queue(w, 2, 100)
+    w.tick()
+    move_on(w)
+    stops(w, "ACME-1")
+    assert len(not_taken(w, "ACME-2")) == 1
+    w.yt.issue_fields[db_id]["State"] = {"name": "To Do"}  # back in the queue's state, the tag of before still on
+    w.tick()
+    w.restart()
+    w.tick()
+    assert queued(w) == [] and claimed(w) == ["ACME-1"] and len(not_taken(w, "ACME-2")) == 1
+    a_smith = {"login": "a.smith"}                    # takes the tag off and sets it again
+    w.yt.activities[db_id] += [
+        {"id": "q2-off", "timestamp": 1000, "author": a_smith, "added": [], "removed": [{"name": "agent"}]},
+        {"id": "q2-on", "timestamp": 1001, "author": a_smith, "added": [{"name": "agent"}], "removed": []}]
+    w.tick()
+    assert claimed(w) == ["ACME-1", "ACME-2"] and len(not_taken(w, "ACME-2")) == 1
+    assert [e["tag_activity_id"] for e in w.events_named("task_queued") if e["task_id"] == "ACME-2"] == ["q2", "q2-on"]
+
+
+def test_a_decision_let_go_does_not_bring_back_an_older_one_and_marking_it_again_keeps_the_first_time(tmp_path):
+    store = ReviewStore(tmp_path / "runner.db")
+    store.record_trigger("ACME-1", "a1", "j.doe", True, 100)
+    store.record_trigger("ACME-1", "a1-again", "j.doe", True, 200)   # tagged again before its turn
+    store.record_trigger("ACME-2", "a2", "j.doe", True, 300)
+    store.mark_let_go("ACME-1", "a1-again", "2026-10-20T09:00:00+00:00")
+    store.mark_let_go("ACME-1", "a1-again", "2026-10-20T10:00:00+00:00")
+    assert [(d.issue_key, d.tag_activity_id) for d in store.accepted_untaken()] == [("ACME-2", "a2")]
+    assert store.conn.execute("SELECT let_go_at FROM trigger_decisions WHERE tag_activity_id = 'a1-again'"
+                              ).fetchone()[0] == "2026-10-20T09:00:00+00:00"
+    store.record_trigger("ACME-1", "a1-third", "a.smith", True, 400)  # queued anew
+    assert [d.tag_activity_id for d in store.accepted_untaken()] == ["a2", "a1-third"]
     store.close()
 
 

@@ -118,7 +118,6 @@ class Delivery(Questions, ResearchRuns, Journal):
         self.engine = engine
         self.git = git
         self.now = now
-        self._skipped: set[tuple[str, str]] = set()  # (issue key, tag event) not takeable: not tried again
         # (issue key, tag event) its turn did not take for now: the tracker would not let part of it be read (a tag
         # history, comments, what it depends on), or it waits for tickets it depends on. Passed over until the
         # tracker's next successful poll (retry_unreadable), then checked again on its turn.
@@ -183,8 +182,10 @@ class Delivery(Questions, ResearchRuns, Journal):
                 return
 
     def skipped(self, decision: TriggerDecision) -> bool:
+        """Passed over for now: the tracker refused part of the ticket, or it waits for tickets it depends on. One its
+        turn let go for good is not queued at all (TaskStore.accepted_untaken)."""
         key = (decision.issue_key, decision.tag_activity_id)
-        return key in self._skipped or key in self._held_until_poll or decision.issue_key in self._poll_refused
+        return key in self._held_until_poll or decision.issue_key in self._poll_refused
 
     def has_work_to_take(self) -> bool:
         """Whether the queue holds work to take, for the cleanup and the channel: a ticket not passed over (skipped)
@@ -192,12 +193,6 @@ class Delivery(Questions, ResearchRuns, Journal):
         work to take once a poll made it due to be checked again, until its turn finds otherwise."""
         return any(not self.skipped(d) and self.waiting.get(d.issue_key, ("",))[0] != d.tag_activity_id
                    for d in self.store.accepted_untaken())
-
-    def let_go(self, decision: TriggerDecision) -> bool:
-        """Whether its turn let the queued ticket go for good (_not_taken: no longer queued, the tag set again since or
-        its author no longer allowed, the ticket gone): never tried again, though accepted_untaken still lists it, so
-        it is not in the agent's queue for a ticket that depends on it (dependencies.py)."""
-        return (decision.issue_key, decision.tag_activity_id) in self._skipped or decision.issue_key in self._gone
 
     def save_waiting(self) -> None:
         """Whom tickets wait for, as their turns last found it, for the console and the channel (runner_state
@@ -311,10 +306,15 @@ class Delivery(Questions, ResearchRuns, Journal):
         self.events.emit("review_ticket_taken_over", task_id=known.task_id)
 
     def _not_taken(self, decision: TriggerDecision, reason: str) -> bool:
-        self._skipped.add((decision.issue_key, decision.tag_activity_id))
+        """Its turn lets the queued ticket go for good: no longer queued, the tag set again since or its author no
+        longer allowed, the ticket gone. Recorded on its decision, so it leaves the queue (accepted_untaken) for the
+        runner, the console and the channel, also after a restart, and its turn does not come again; nothing brings it
+        back but a new tag event, a decision of its own. Event first, then the mark: a crash in between says it once
+        more, it never loses it."""
         self._said_unreadable.pop(decision.issue_key, None)
         self.waiting.pop(decision.issue_key, None)
         self.events.emit("task_not_taken", task_id=decision.issue_key, reason=reason)
+        self.store.mark_let_go(decision.issue_key, decision.tag_activity_id, self.now().isoformat())
         return False
 
     def _not_readable(self, decision: TriggerDecision, resource: str, what: str, error: Exception) -> bool:
@@ -331,7 +331,7 @@ class Delivery(Questions, ResearchRuns, Journal):
         changes; the ticket is told once per queueing, and again for one it waits for that it was not told of
         (Dependencies.tell)."""
         try:
-            waiting = self.dependencies.waiting(details, self.let_go)
+            waiting = self.dependencies.waiting(details)
         except BadRequest as e:
             self._not_readable(decision, "dependencies", "its dependencies cannot be read", e)
             return True
