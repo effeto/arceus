@@ -155,7 +155,12 @@ def test_whether_a_ticket_was_ever_in_a_state_is_read_from_its_state_changes(cfg
     assert not yt.was_in_state("2-1", "Done")
     assert asked[0].url.path == "/api/issues/2-1/activitiesPage"
     assert asked[0].url.params["categories"] == "CustomFieldCategory"
-    assert "field(presentation),added(name)" in asked[0].url.params["fields"]
+    assert "field(presentation),added(name),removed(name)" in asked[0].url.params["fields"]
+
+    created_in_review = {"activities": [{**change("State", "Testing"), "removed": [{"name": "Code Review"}]}],
+                         "hasAfter": False}   # created in Code Review: only the move out of it is a change
+    assert build_tracker(cfg, secrets, transport=httpx.MockTransport(lambda r: json_response(created_in_review))) \
+        .was_in_state("2-1", "Code Review")
 
     answer_other = httpx.MockTransport(lambda r: json_response(
         {"activities": [change("Stage", "Code Review")], "hasAfter": False}))
@@ -426,6 +431,19 @@ def test_a_ticket_put_back_to_to_do_from_code_review_lets_the_one_waiting_for_it
     w.yt.move("2-20", "Code Review")
     w.yt.move("2-20", "To Do")
     w.now += timedelta(minutes=6)
+    w.tick()
+    assert claimed(w) == ["ACME-1"]
+
+
+def test_a_ticket_created_in_code_review_and_moved_on_lets_the_one_waiting_for_it_go(w):
+    """Its history has no move into Code Review, only the one out of it: that is enough."""
+    w.yt.states.append("Testing")
+    queue(w, 1)
+    people(w, 20)
+    w.yt.depend(1, 20)
+    w.yt.issue_fields["2-20"] = {"State": {"name": "Testing"}}
+    w.yt.field_history["2-20"] = [{"id": "f-1", "field": {"presentation": "State"},
+                                   "added": [{"name": "Testing"}], "removed": [{"name": "Code Review"}]}]
     w.tick()
     assert claimed(w) == ["ACME-1"]
 

@@ -182,8 +182,8 @@ class YouTrack:
 
     def field_activities(self, issue_id: str) -> Iterator[dict]:
         """All changes of an issue's custom fields, oldest first, each with the field's name (`presentation`) and the
-        values it added."""
-        return self._activities(issue_id, "CustomFieldCategory", "id,field(presentation),added(name)")
+        values it added and removed."""
+        return self._activities(issue_id, "CustomFieldCategory", "id,field(presentation),added(name),removed(name)")
 
     def _activities(self, issue_id: str, category: str, fields: str) -> Iterator[dict]:
         """The issue's history of one category, oldest first, following the cursor to the end."""
@@ -382,9 +382,11 @@ class YouTrackTracker:
                             i.writers, i.parent, i.resolved, depends_on=i.depends_on, subtasks=i.subtasks)
 
     def was_in_state(self, db_id: str, state: str) -> bool:
-        """Whether the issue's history shows it moved into `state` at some time (State changes, any author)."""
+        """Whether the issue's history shows it in `state` at some time (State changes, any author): moved into it, or
+        moved out of it (an issue created in that state has no change into it)."""
         return any((a.get("field") or {}).get("presentation") == self.cfg.state_field
-                   and any(isinstance(v, dict) and v.get("name") == state for v in a.get("added") or [])
+                   and any(isinstance(v, dict) and v.get("name") == state
+                           for v in (a.get("added") or []) + (a.get("removed") or []))
                    for a in self.api.field_activities(db_id))
 
     def tags(self, db_id: str) -> set[str]:
