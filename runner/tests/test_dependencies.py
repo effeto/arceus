@@ -653,9 +653,9 @@ def test_two_tickets_that_depend_on_each_other_both_wait_and_the_next_one_goes(w
 
 def test_a_ticket_the_runner_let_go_is_not_waited_for_as_queued_for_the_agent(w):
     """ACME-3 depends on ACME-2. People move ACME-2 out of To Do while ACME-1 works: its turn lets it go for good
-    (task_not_taken), though its decision stays on record. ACME-3 then waits for it as a ticket the agent did not
-    take, in its comment and for the console, not as one queued for the agent; queued again by someone on the list,
-    it is."""
+    (task_not_taken), and its decision, kept on record, leaves the queue. ACME-3 then waits for it as a ticket the
+    agent did not take, in its comment and for the console, not as one queued for the agent; queued again by someone
+    on the list, it is."""
     for n in (1, 2, 3):
         queue(w, n)
     w.yt.depend(3, 2)
@@ -665,7 +665,7 @@ def test_a_ticket_the_runner_let_go_is_not_waited_for_as_queued_for_the_agent(w)
     stops(w, "ACME-1")
     [let_go] = [e for e in w.events_named("task_not_taken") if e["task_id"] == "ACME-2"]
     assert "no longer queued" in let_go["reason"]
-    assert "ACME-2" in {d.issue_key for d in w.store.accepted_untaken()}
+    assert "ACME-2" not in {d.issue_key for d in w.store.accepted_untaken()}
     assert waits(w) == {"ACME-3": (Waiting("ACME-2", NOT_THE_AGENTS),)}
     assert w.store.dependency_waits() == {"ACME-3": [Waiting("ACME-2", NOT_THE_AGENTS)]}
     [text] = told(w, 3)
@@ -678,6 +678,33 @@ def test_a_ticket_the_runner_let_go_is_not_waited_for_as_queued_for_the_agent(w)
     w.tick()                                            # ACME-3's turn comes first, then ACME-2 is taken
     assert waits(w) == {"ACME-3": (Waiting("ACME-2", QUEUED),)}
     assert claimed(w) == ["ACME-1", "ACME-2"]
+
+
+def test_after_a_restart_a_ticket_the_runner_let_go_is_still_not_waited_for_as_queued_for_the_agent(w):
+    """ACME-3 is let go on its turn (moved out of To Do) while ACME-1 waits for an answer. ACME-2, queued later but
+    tagged before it, depends on it: its turn says at once that the agent did not take ACME-3, and goes on saying so
+    after a restart, though its turn now comes ahead of ACME-3's. ACME-3 is not let go a second time."""
+    queue(w, 1)
+    queue(w, 3)
+    w.tick()
+    assert claimed(w) == ["ACME-1"]
+    w.yt.issue_fields.setdefault("2-3", {})["State"] = {"name": "In Progress"}  # people take it on themselves
+    stops(w, "ACME-1")
+    assert len([e for e in w.events_named("task_not_taken") if e["task_id"] == "ACME-3"]) == 1
+    queue(w, 2)                                         # tagged at 200 ms: ahead of ACME-3 in the queue
+    w.yt.depend(2, 3)
+    w.tick()
+    on_3 = Waiting("ACME-3", NOT_THE_AGENTS)
+    assert waits(w) == {"ACME-2": (on_3,)} and said(w, "ACME-2") == [["ACME-3"]]
+
+    w.restart()
+    w.tick()
+    assert waits(w) == {"ACME-2": (on_3,)} and w.store.dependency_waits() == {"ACME-2": [on_3]}
+    assert [e["reason"] for e in w.events_named("task_waiting")] == [f"ACME-3: {NOT_THE_AGENTS}"] * 2
+    assert len([e for e in w.events_named("task_not_taken") if e["task_id"] == "ACME-3"]) == 1
+    [text] = told(w, 2)
+    assert "- ACME-3: not taken by the agent" in text and QUEUED not in text
+    assert claimed(w) == ["ACME-1"]
 
 
 @pytest.mark.parametrize("gone", ["ACME-20", "ACME-10"])

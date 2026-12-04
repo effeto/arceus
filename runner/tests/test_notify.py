@@ -912,6 +912,34 @@ def test_the_daily_status_does_not_call_an_unread_queue_empty(tmp_path):
     assert "empty" not in daily and "Nothing in work and nothing queued" not in daily
 
 
+def test_a_ticket_its_turn_let_go_is_not_counted_in_the_queue_of_the_daily_status_also_after_a_restart(lw):
+    """ACME-2 is queued while ACME-1 works, and people take its tag off. Its turn lets it go: the next mornings'
+    status has no queue, also after the runner restarts."""
+    w = lw
+    w.tick()
+    drain(w)
+    take(w)
+    w.yt.add_issue(2, ("a2", "j.doe", "+agent"))
+    w.tick()
+    w.yt.issue_tags["2-2"].discard("agent")
+    w.set_engine(lambda s: s["tasks"]["ACME-1"].update(
+        state="needs_input", attempt_live=False, question={"id": "q-1", "text": "Which one?", "options": []}))
+    w.tick()                                            # ACME-1 asks, the workspace is free: ACME-2's turn
+    assert [e["task_id"] for e in w.events_named("task_not_taken")] == ["ACME-2"]
+    drain(w)
+    w.now += timedelta(days=1)                          # Wednesday morning
+    w.tick()
+    [daily] = [x for x in drain(w) if x.startswith("☀️")]
+    assert "Waiting for an answer:" in daily and "Queue: empty." in daily and "ticket(s) waiting" not in daily
+    w.restart()
+    with_slack(w)
+    w.now += timedelta(days=1)                          # Thursday morning
+    w.tick()
+    [daily] = [x for x in drain(w) if x.startswith("☀️")]
+    assert "Queue: empty." in daily and "ticket(s) waiting" not in daily
+    assert [e["task_id"] for e in w.events_named("task_not_taken")] == ["ACME-2"]
+
+
 def test_the_daily_status_with_a_task_running_and_the_tracker_down(lw):
     w = lw
     w.tick()
@@ -1002,11 +1030,16 @@ def test_a_failing_tick_is_told_once_an_hour(b):
 def lw(tmp_path, secrets):
     world = World(tmp_path, secrets, settings={"slack": SLACK})
     world.slack = FakeSlack()
+    with_slack(world)
+    yield world
+    world.close()
+
+
+def with_slack(world: World) -> None:
+    """The runner tells world.slack, on the world's clock: when it starts, and again after world.restart()."""
     world.runner.notifier = n = notify.build(world.cfg, world.store, world.events, HOOK, world.runner.tracker.issue_url,
                                              now=lambda: world.now, transport=httpx.MockTransport(world.slack))
     n.sender.clock = lambda: world.now.timestamp() + world.clock.t  # every tick is 10 minutes later
-    yield world
-    world.close()
 
 
 def drain(w) -> list[str]:

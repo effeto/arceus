@@ -20,9 +20,10 @@ it). What is read and decided:
   agent's work, but its ticket passes code review like any other. A ticket people moved past code review counts as
   merged whatever the runner's task for it says: the task is stopped when people move the ticket on before the merge
   (review.py), and the runner does not follow its merge requests after that.
-- **The agent's queue** is the tickets queued for it (accepted_untaken) but those the runner let go for good on their
-  turn (Delivery.let_go: no longer queued, the tag's author no longer allowed, the ticket gone): such a one is not
-  "queued for the agent" any more, though its decision stays on record, and is judged like any other ticket.
+- **The agent's queue** is the tickets queued for it (accepted_untaken). One the runner let go for good on its turn
+  (Delivery._not_taken: no longer queued, the tag's author no longer allowed, the ticket gone) is not in it, from that
+  turn on and after a restart: it is not "queued for the agent" any more, though its decision stays on record, and is
+  judged like any other ticket until someone on the list tags it again.
 - **Otherwise it waits**, with a reason in the runner's own words (Waiting): the agent works on it, it is in code
   review, waits for an answer, failed, stopped, is queued, or is not the agent's at all. Only the runner's records and
   what the tracker says decide it; nothing is asked of a model.
@@ -45,10 +46,9 @@ the tickets say, and nothing of the tickets read reaches the agent.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
 
 from arceus_runner.config import TrackerStates
-from arceus_runner.db import ACTIVE_STATES, Task, TaskStore, TriggerDecision
+from arceus_runner.db import ACTIVE_STATES, Task, TaskStore
 from arceus_runner.events import EventLog
 from arceus_runner.http import BadRequest, NotFound
 from arceus_runner.integrations import Dependency, IssueDetails, IssueTracker, Waiting, key_part
@@ -100,15 +100,13 @@ class Dependencies:
         # the same refusal lasts.
         self._refused: dict[str, str] = {}
 
-    def waiting(self, details: IssueDetails, let_go: Callable[[TriggerDecision], bool]) -> tuple[Waiting, ...]:
+    def waiting(self, details: IssueDetails) -> tuple[Waiting, ...]:
         """What the ticket waits for: each ticket it or one of its parents depends on that is not ready, its own
-        first. Empty: nothing holds it. `let_go`: whether the runner let a queued decision go for good (Delivery), so
-        that ticket is not in the agent's queue. Raises BadRequest when the tracker refuses a parent or a ticket it
-        needs."""
+        first. Empty: nothing holds it. Raises BadRequest when the tracker refuses a parent or a ticket it needs."""
         blockers = self._blockers(details)
         if not blockers:
             return ()
-        queued = {d.issue_key for d in self.store.accepted_untaken() if not let_go(d)}
+        queued = {d.issue_key for d in self.store.accepted_untaken()}
         return tuple(w for d, via in blockers if (w := self._not_ready(d, via, queued)) is not None)
 
     def _blockers(self, details: IssueDetails) -> list[tuple[Dependency, str]]:

@@ -211,6 +211,15 @@ class Store:
             (issue_key, tag_activity_id),
         )
 
+    def mark_let_go(self, issue_key: str, tag_activity_id: str, at: str) -> None:
+        """Its turn let this decision go for good (Delivery._not_taken): accepted_untaken no longer gives it, in this
+        process or after a restart. The first time stays when it is marked again."""
+        self.conn.execute(
+            "UPDATE trigger_decisions SET let_go_at = ? WHERE issue_key = ? AND tag_activity_id = ?"
+            " AND let_go_at IS NULL",
+            (at, issue_key, tag_activity_id),
+        )
+
 
 TASK_FIELDS = ("task_id", "issue_db_id", "state", "summary", "tag_author", "repo", "repo_path", "branch",
                "base_branch", "question_id", "question_at_ms", "reason", "mr_urls", "attempt_started",
@@ -328,8 +337,10 @@ class TaskStore(Store):
         """Accepted triggers whose issue the runner has not taken yet, in the order they are to start: by the
         queue's fields as last read (set_queue_order), most significant first, an empty value after every other;
         tickets equal in all of them, and every ticket when no fields are set, oldest tag first. Only an issue's
-        newest decision counts: a later tag by someone not on the list overrides an earlier approval. A ticket
-        whose merge requests the runner only reviewed has not been taken: the agent may still be given it.
+        newest decision counts: a later tag by someone not on the list overrides an earlier approval. A decision its
+        turn let go for good (mark_let_go) is not in it, and does not bring back an older one: the ticket is queued
+        again by a newer tag. A ticket whose merge requests the runner only reviewed has not been taken: the agent
+        may still be given it.
 
         The decisions and the queue's order come from one statement, so a reader in another process (the console)
         never pairs a queue with an order written after it."""
@@ -338,7 +349,7 @@ class TaskStore(Store):
             "SELECT d.*, CASE WHEN row_number() OVER (ORDER BY d.tagged_at_ms) = 1"
             " THEN (SELECT value FROM runner_state WHERE key = ?) END AS queue_order"
             " FROM trigger_decisions d LEFT JOIN tasks t ON t.task_id = d.issue_key"
-            " WHERE d.accepted = 1 AND (t.task_id IS NULL OR t.kind = 'review')"
+            " WHERE d.accepted = 1 AND d.let_go_at IS NULL AND (t.task_id IS NULL OR t.kind = 'review')"
             " AND NOT EXISTS (SELECT 1 FROM trigger_decisions n"
             " WHERE n.issue_key = d.issue_key AND n.tagged_at_ms > d.tagged_at_ms) ORDER BY d.tagged_at_ms",
             (QUEUE_ORDER,),

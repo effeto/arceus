@@ -117,6 +117,11 @@ waiting on people, those in code review, what runs now, the latest test run and 
 checks that fail with their reason, and Claude's and Codex's subscription usage. Every ticket's key opens its page
 under **Tasks**, every run its page under **Test runs**, **Architecture** or **Advisory triage**.
 
+The queue holds only the tickets the runner may still take. One its turn let go for good (the tag removed, moved out of
+the queued state, the tag's author no longer in `allowed_users`, deleted: [task-lifecycle.md](task-lifecycle.md),
+step 2) leaves it, on Home, under **Tasks** and in the count of the headline, also after the runner restarts; it comes
+back only when someone on the list sets the tag again. Without a task of its own such a ticket has no page.
+
 Whatever cannot be read is said as such, never shown as fine: no database yet, metrics off or not answering, a
 runner that has not finished its first pass ("starting"), a pass that ended more than 15 minutes ago ("stuck"), a
 `config.yaml` that does not load.

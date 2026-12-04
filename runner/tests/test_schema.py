@@ -8,7 +8,7 @@ import sqlite3
 import pytest
 
 from arceus_runner import schema
-from arceus_runner.db import Store, _split
+from arceus_runner.db import Store, TaskStore, _split
 
 
 def _shape(path) -> tuple[int, list]:
@@ -46,6 +46,19 @@ def test_an_older_database_brought_up_to_date_is_the_database_made_today_and_kee
                       ).fetchall()
     con.close()
     assert row == [("ACME-1", "a-1", "j.doe", 1, 1)]  # the row as the older runner wrote it, every value
+
+
+def test_a_ticket_queued_before_the_update_that_records_let_go_tickets_is_still_queued_after_it(tmp_path):
+    """Migration 28 (trigger_decisions.let_go_at): a decision an older runner accepted is queued as it was; only its
+    turn lets it go."""
+    old = tmp_path / "old.db"
+    _made_by_an_older_runner(old, 27)
+    store = TaskStore(old)
+    assert store.version == len(schema.MIGRATIONS)
+    assert [(d.issue_key, d.tag_activity_id) for d in store.accepted_untaken()] == [("ACME-1", "a-1")]
+    store.mark_let_go("ACME-1", "a-1", "2026-10-20T07:00:00+00:00")
+    assert store.accepted_untaken() == []
+    store.close()
 
 
 def test_a_migration_that_fails_leaves_the_database_at_the_version_before_it(tmp_path, monkeypatch):
