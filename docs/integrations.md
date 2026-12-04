@@ -58,6 +58,7 @@ Some capabilities are optional. Without them the flow keeps working, with less:
 | Assignee (`assign_to_bot`) | nothing is assigned |
 | The queue's fields (`Issue.order` from `queued()`, for `tracker.queue_order`) | every field counts as empty: the queue goes by when tickets were tagged |
 | Links between tickets (`IssueDetails.depends_on` and `.subtasks` from `issue()`, each ticket with whether it is resolved; YouTrack's `Depend` and `Subtask` link types) | empty: a ticket is taken in its turn, without waiting for the tickets it depends on; without the subtasks alone, a feature the agent built through its subtasks counts as ready only once it is resolved |
+| Whether a ticket was ever in a state (`was_in_state`, from its history; YouTrack's State changes) | a ticket one depends on is ready once it is resolved or the agent's task is done, not once people moved it on from code review |
 | Approval (`supports_approval`, `approve`, `revoke`; `code_host.approver`) | the review agent says what it found in a note and approves nothing |
 | Links to a file at a commit (`file_url`) | a test run's report names the suspected file and commit without a link |
 | A mention of the bot on the tracker (`mentions_bot`) | with the [relevance classifier](#the-relevance-classifier) on, a ticket comment that mentions the bot is asked about like any other, and may be kept from the agent |

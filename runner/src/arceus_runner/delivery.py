@@ -24,7 +24,7 @@ from pathlib import Path
 from arceus_runner import materials, media, platforms
 from arceus_runner.replies import unattributed
 from arceus_runner.config import Config
-from arceus_runner.db import REVIEW_UNDER_WAY, TaskStore, Task, TriggerDecision, Waiting
+from arceus_runner.db import REVIEW_UNDER_WAY, TaskStore, Task, TriggerDecision
 from arceus_runner.dependencies import Dependencies
 from arceus_runner.engine import Engine, EngineError, Reply
 from arceus_runner.events import EventLog
@@ -39,6 +39,7 @@ from arceus_runner.integrations import (
     IssueDetails,
     IssueTracker,
     Repo,
+    Waiting,
 )
 from arceus_runner.questions import Questions
 from arceus_runner.relevance import Addressing, Relevance
@@ -121,7 +122,7 @@ class Delivery(Questions, ResearchRuns, Journal):
         # (issue key, tag event) its turn did not take for now: the tracker would not let part of it be read (a tag
         # history, comments, what it depends on), or it waits for tickets it depends on. Passed over until the
         # tracker's next successful poll (retry_unreadable), then checked again on its turn.
-        self._unreadable_now: set[tuple[str, str]] = set()
+        self._held_until_poll: set[tuple[str, str]] = set()
         # Issue key → (what was refused, the refusal) last said of it (issue_skipped), whichever read met it: the poll,
         # a ticket's turn or a claimed task's start. The same refusal is said once while it lasts: until that read
         # succeeds, or the ticket is taken or let go.
@@ -129,7 +130,7 @@ class Delivery(Questions, ResearchRuns, Journal):
         # Issue keys the tracker's polls could not read since the last whole one: not tried until the next one.
         self._poll_refused: set[str] = set()
         # Whom a queued ticket waits for, and whether each is ready (dependencies.py): asked on its turn.
-        self.dependencies = Dependencies(tracker, store, events, cfg.tracker.bot_user)
+        self.dependencies = Dependencies(tracker, store, events, cfg.tracker.bot_user, cfg.tracker.states)
         # Issue key → the tag event it was queued by and what it waits for, as a turn of that queueing last found it
         # (task_waiting said so): kept until a turn finds it free or the ticket is let go, so a poll that makes it due
         # again does not make it work to take (has_work_to_take). A newer tag event is a new queueing: its first turn
@@ -183,7 +184,7 @@ class Delivery(Questions, ResearchRuns, Journal):
 
     def skipped(self, decision: TriggerDecision) -> bool:
         key = (decision.issue_key, decision.tag_activity_id)
-        return key in self._skipped or key in self._unreadable_now or decision.issue_key in self._poll_refused
+        return key in self._skipped or key in self._held_until_poll or decision.issue_key in self._poll_refused
 
     def has_work_to_take(self) -> bool:
         """Whether the queue holds work to take, for the cleanup and the channel: a ticket not passed over (skipped)
@@ -210,7 +211,7 @@ class Delivery(Questions, ResearchRuns, Journal):
         they depend on, are tried again on their turn, and claimed tasks set aside for a refusal are read again once
         the workspace is free. `refused`: the tickets this poll itself could not read, which wait for the next one
         without being asked again now."""
-        self._unreadable_now.clear()
+        self._held_until_poll.clear()
         self._claims_due = set(self.workspace.set_aside)
         self._poll_refused = set(refused)
 
@@ -319,7 +320,7 @@ class Delivery(Questions, ResearchRuns, Journal):
     def _not_readable(self, decision: TriggerDecision, resource: str, what: str, error: Exception) -> bool:
         """The tracker refused part of the ticket on its turn: the next ticket goes now, this one again after the
         tracker's next successful poll."""
-        self._unreadable_now.add((decision.issue_key, decision.tag_activity_id))
+        self._held_until_poll.add((decision.issue_key, decision.tag_activity_id))
         self.say_unreadable(decision.issue_key, resource, what, error)
         return False
 
@@ -338,7 +339,7 @@ class Delivery(Questions, ResearchRuns, Journal):
         if not waiting:
             self.waiting.pop(decision.issue_key, None)
             return False
-        self._unreadable_now.add((decision.issue_key, decision.tag_activity_id))
+        self._held_until_poll.add((decision.issue_key, decision.tag_activity_id))
         keys = [w.key for w in waiting]
         tag, was = self.waiting.get(decision.issue_key, ("", ()))
         if tag != decision.tag_activity_id or keys != [w.key for w in was]:

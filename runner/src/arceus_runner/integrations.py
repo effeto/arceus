@@ -100,6 +100,15 @@ class Dependency:
 
 
 @dataclass(frozen=True)
+class Waiting:
+    """A ticket a queued one waits for (dependencies.py), why it is not ready yet in words a person understands, and
+    the ticket whose link it is: the key of one of its parents, empty when the link is on the ticket itself."""
+    key: str
+    why: str
+    via: str = ""
+
+
+@dataclass(frozen=True)
 class IssueDetails:
     db_id: str
     key: str
@@ -146,6 +155,8 @@ class IssueTracker(Protocol):
     edit_comment (missing: the comment that says the agent took a ticket is not kept up to date).
     mentions_bot (missing: no comment counts as mentioning the bot, so with the relevance classifier on every one is
     asked about). Links between tickets, issue()'s depends_on and subtasks (empty: no ticket waits for another).
+    was_in_state (missing: a ticket one depends on is ready only once it is resolved or the agent's task is done, not
+    once people moved it on from code review).
     """
 
     name: str            # the service in health checks, metrics and events: "youtrack"
@@ -177,6 +188,9 @@ class IssueTracker(Protocol):
     def issue(self, key: str) -> IssueDetails:
         """The issue as it is now. Its depends_on and subtasks are optional (see above): a tracker that does not read
         links leaves them empty."""
+
+    def was_in_state(self, db_id: str, state: str) -> bool:
+        """Whether the issue's history shows it in this state at some time. Optional (see above)."""
 
     def in_state(self, state: str) -> list[Issue]:
         """Every issue of the project in this state, with when it last changed. Optional: the code review uses it

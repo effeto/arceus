@@ -8,10 +8,10 @@ from datetime import timedelta
 import httpx
 import pytest
 
-from arceus_runner.db import TaskStore, Waiting
+from arceus_runner.db import TaskStore
 from arceus_runner.dependencies import DEPTH, NOT_THE_AGENTS, QUEUED
 from arceus_runner.http import TransientError
-from arceus_runner.integrations import Dependency, IssueTracker, build_tracker
+from arceus_runner.integrations import Dependency, IssueTracker, Waiting, build_tracker
 from arceus_runner.youtrack import YouTrackWriter, youtrack_client
 
 from .conftest import json_response
@@ -134,6 +134,32 @@ def test_links_youtrack_gives_in_another_shape_are_left_out(cfg, secrets):
     del answer["links"]  # a YouTrack that does not give them
     issue = YouTrackWriter(client).issue("ACME-1")
     assert (issue.depends_on, issue.subtasks) == ((), ())
+
+
+def test_whether_a_ticket_was_ever_in_a_state_is_read_from_its_state_changes(cfg, secrets):
+    """As YouTrack lists them: each change of a custom field with the field's presentation and the values added."""
+    def change(field: str, *added: str) -> dict:
+        return {"$type": "CustomFieldActivityItem", "field": {"$type": "CustomFilterField", "presentation": field},
+                "added": [{"$type": "StateBundleElement", "name": a} for a in added], "removed": []}
+    asked: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        if request.url.params.get("cursor"):
+            return json_response({"activities": [change("State", "Testing")], "hasAfter": False})
+        return json_response({"activities": [change("State", "In Progress"), change("Assignee"),
+                                             change("Stage", "Code Review"), change("State", "Code Review")],
+                              "hasAfter": True, "afterCursor": "next"})
+    yt = build_tracker(cfg, secrets, transport=httpx.MockTransport(answer))
+    assert yt.was_in_state("2-1", "Code Review") and yt.was_in_state("2-1", "Testing")
+    assert not yt.was_in_state("2-1", "Done")
+    assert asked[0].url.path == "/api/issues/2-1/activitiesPage"
+    assert asked[0].url.params["categories"] == "CustomFieldCategory"
+    assert "field(presentation),added(name)" in asked[0].url.params["fields"]
+
+    answer_other = httpx.MockTransport(lambda r: json_response(
+        {"activities": [change("Stage", "Code Review")], "hasAfter": False}))
+    assert not build_tracker(cfg, secrets, transport=answer_other).was_in_state("2-1", "Code Review")
 
 
 # -- a queued ticket waits for them -----------------------------------------------------------------------------------
@@ -298,8 +324,156 @@ def test_a_ticket_waits_for_one_the_agent_failed_or_stopped(w):
     assert w.store.task("ACME-2").state == "stopped"
     assert claimed(w) == ["ACME-1", "ACME-2", "ACME-5"]
     assert waits(w) == {"ACME-3": (Waiting("ACME-1", "the agent failed it"),),
-                        "ACME-4": (Waiting("ACME-2", "stopped before it was merged"),)}
+                        "ACME-4": (Waiting("ACME-2", "the agent's task was stopped"),)}
     assert w.store.task("ACME-3") is None and w.store.task("ACME-4") is None
+
+
+def history_reads(w: World, n: int) -> int:
+    """How often the State history of ACME-n was read."""
+    return sum(1 for r in w.yt.requests if r.url.path == f"/api/issues/2-{n}/activitiesPage"
+               and r.url.params.get("categories") == "CustomFieldCategory")
+
+
+def test_a_ticket_people_moved_on_from_code_review_before_the_merge_lets_the_one_waiting_for_it_go(w):
+    """People move ACME-1 to Testing while its MR is still open: the runner stops following it (stopped), and the
+    ticket waiting for it is taken all the same, without waiting for ACME-1 to be resolved."""
+    w.yt.states.append("Testing")
+    queue(w, 1)
+    queue(w, 2)
+    w.yt.depend(2, 1)
+    w.tick()
+    in_review(w, "ACME-1")
+    assert claimed(w) == ["ACME-1"]
+    assert waits(w)["ACME-2"] == (Waiting("ACME-1", "in code review, not merged yet"),)
+    assert history_reads(w, 1) == 0                     # in code review: its history is not read
+    w.yt.move("2-1", "Testing")
+    w.now += timedelta(minutes=6)
+    w.tick()
+    assert w.store.task("ACME-1").state == "stopped"
+    assert w.yt.issue_fields["2-1"]["State"]["name"] not in w.yt.resolved_states
+    assert claimed(w) == ["ACME-1", "ACME-2"]
+    assert "ACME-2" not in waits(w)
+
+
+def test_a_ticket_sent_back_from_code_review_to_work_still_holds_the_one_waiting_for_it(w):
+    queue(w, 1)
+    queue(w, 2)
+    w.yt.depend(2, 1)
+    w.tick()
+    in_review(w, "ACME-1")
+    w.yt.move("2-1", "In Progress")                     # people want more done before the merge
+    w.now += timedelta(minutes=6)
+    w.tick()
+    assert claimed(w) == ["ACME-1"]
+    assert waits(w)["ACME-2"] == (Waiting("ACME-1", "in code review, not merged yet"),)
+    assert history_reads(w, 1) == 0
+
+
+def test_a_people_s_ticket_is_ready_once_moved_on_from_code_review_and_not_when_it_skipped_it(w):
+    """People's ticket ACME-20: one that went to Testing from In Progress has not passed code review, and holds the
+    ticket waiting for it as one the agent never had; through Code Review to Testing, it is ready."""
+    w.yt.states.append("Testing")
+    queue(w, 1)
+    people(w, 20)
+    w.yt.depend(1, 20)
+    w.tick()
+    assert history_reads(w, 20) == 1                    # To Do: read, and it was never in code review
+    assert claimed(w) == [] and waits(w)["ACME-1"] == (Waiting("ACME-20", NOT_THE_AGENTS),)
+    w.yt.move("2-20", "In Progress")
+    w.yt.move("2-20", "Testing")
+    w.now += timedelta(minutes=6)
+    w.tick()
+    assert claimed(w) == [] and waits(w)["ACME-1"] == (Waiting("ACME-20", NOT_THE_AGENTS),)
+    assert history_reads(w, 20) == 2
+    w.yt.move("2-20", "Code Review")
+    w.now += timedelta(minutes=6)
+    w.tick()
+    assert claimed(w) == [] and waits(w)["ACME-1"] == (Waiting("ACME-20", NOT_THE_AGENTS),)
+    w.yt.move("2-20", "Testing")
+    w.now += timedelta(minutes=6)
+    w.tick()
+    assert claimed(w) == ["ACME-1"]
+
+
+def test_a_feature_is_ready_once_people_moved_its_subtask_on_from_code_review(w):
+    """The agent's "Development [ACME-10]" (ACME-1) is in code review; people move it to Testing before the merge.
+    The feature counts as built, and the ticket that depends on it is taken."""
+    w.yt.states.append("Testing")
+    queue(w, 1)
+    queue(w, 2)
+    people(w, 10)
+    w.yt.subtask(1, 10)
+    w.yt.depend(2, 10)
+    w.tick()
+    in_review(w, "ACME-1")
+    assert waits(w)["ACME-2"] == (Waiting("ACME-10", "its subtask ACME-1: in code review, not merged yet"),)
+    w.yt.move("2-1", "Testing")
+    w.now += timedelta(minutes=6)
+    w.tick()
+    assert claimed(w) == ["ACME-1", "ACME-2"]
+
+
+def test_a_ticket_put_back_to_to_do_from_code_review_lets_the_one_waiting_for_it_go(w):
+    """In To Do either way: never in code review it holds the ticket waiting for it, after code review it does not
+    (only In Progress and Code Review hold one that has been in code review)."""
+    queue(w, 1)
+    people(w, 20)
+    w.yt.depend(1, 20)
+    w.yt.move("2-20", "In Progress")
+    w.yt.move("2-20", "To Do")
+    w.tick()
+    assert claimed(w) == [] and waits(w)["ACME-1"] == (Waiting("ACME-20", NOT_THE_AGENTS),)
+    w.yt.move("2-20", "Code Review")
+    w.yt.move("2-20", "To Do")
+    w.now += timedelta(minutes=6)
+    w.tick()
+    assert claimed(w) == ["ACME-1"]
+
+
+def test_a_blocker_whose_history_is_not_found_is_not_taken_as_past_code_review(w):
+    """The tracker gives the ticket but answers 404 for its history: not known, so the waiting ticket is passed over
+    until the next poll, for a ticket it depends on and for the agent's subtask of a feature alike."""
+    w.yt.states.append("Testing")
+    queue(w, 1)
+    queue(w, 2)
+    queue(w, 3)
+    people(w, 10)
+    people(w, 20)
+    w.yt.subtask(1, 10)
+    w.yt.depend(2, 10)
+    w.yt.depend(3, 20)
+    w.yt.move("2-20", "Code Review")
+    w.yt.move("2-20", "Testing")
+    w.yt.fail["/api/issues/2-20/activitiesPage"] = 404
+    w.tick()
+    in_review(w, "ACME-1")                              # the workspace is free: ACME-2 and ACME-3 have their turns
+    assert claimed(w) == ["ACME-1"] and skips(w, "ACME-3")
+    w.yt.move("2-1", "Testing")
+    w.yt.fail["/api/issues/2-1/activitiesPage"] = 404
+    w.now += timedelta(minutes=6)
+    w.tick()
+    assert claimed(w) == ["ACME-1"] and skips(w, "ACME-2")
+    del w.yt.fail["/api/issues/2-1/activitiesPage"]
+    del w.yt.fail["/api/issues/2-20/activitiesPage"]
+    w.now += timedelta(minutes=6)
+    w.tick()
+    assert claimed(w)[:2] == ["ACME-1", "ACME-2"] and "ACME-3" not in waits(w)
+
+
+def test_a_refused_read_of_a_blocker_s_history_passes_the_ticket_over_until_the_next_poll(w):
+    w.yt.states.append("Testing")
+    queue(w, 1)
+    people(w, 20)
+    w.yt.depend(1, 20)
+    w.yt.move("2-20", "Code Review")
+    w.yt.move("2-20", "Testing")
+    w.yt.fail["/api/issues/2-20/activitiesPage"] = 400
+    w.tick()
+    assert claimed(w) == [] and skips(w, "ACME-1")
+    del w.yt.fail["/api/issues/2-20/activitiesPage"]
+    w.now += timedelta(minutes=6)
+    w.tick()
+    assert claimed(w) == ["ACME-1"]
 
 
 def test_a_subtask_waits_for_what_its_parent_and_the_parent_s_parent_depend_on(w):
@@ -768,8 +942,8 @@ def test_the_comment_names_where_each_link_is_and_nothing_the_tickets_say(w):
         "- ACME-20: not taken by the agent",
         "- ACME-2 (linked on the parent ACME-11): queued for the agent",
         "",
-        "The agent takes this ticket by itself once each of them is merged or resolved. To help, get them merged or "
-        "closed; to start it without them, remove the link.",
+        "The agent takes this ticket by itself once each of them is merged by the agent's task, moved on from code "
+        "review, or resolved. To start it without them, remove the link.",
         "",
         "[arceus:waiting:a1:ACME-20:ACME-2]"])
     assert "Secret" not in text and "Private" not in text

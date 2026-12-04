@@ -16,7 +16,8 @@ from starlette.testclient import TestClient  # noqa: E402
 
 from arceus_runner.console import status  # noqa: E402
 from arceus_runner.console.web import create_app  # noqa: E402
-from arceus_runner.db import ReviewStore, Waiting  # noqa: E402
+from arceus_runner.db import ReviewStore  # noqa: E402
+from arceus_runner.integrations import Waiting  # noqa: E402
 from arceus_runner.metrics import Metrics  # noqa: E402
 from tests.test_console_auth import console_raw, console_settings, make_admin, post, register, signed_in, user_id  # noqa: E402
 

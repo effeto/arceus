@@ -11,8 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from arceus_runner import materials, media
-from arceus_runner.db import Waiting
-from arceus_runner.integrations import Comment, IssueDetails, IssueTracker, Repo
+from arceus_runner.integrations import Comment, IssueDetails, IssueTracker, Repo, Waiting
 from arceus_runner.replies import unattributed
 from arceus_runner.times import parse_time
 
@@ -368,8 +367,8 @@ def waiting_comment(who: str, waiting: Sequence[Waiting]) -> str:
     lines = [f"- {waiting_line(w)}" for w in waiting]
     return "\n".join([f"{who}, the agent cannot start on this ticket yet: it depends on tickets that are not ready.",
                       "", *lines, "",
-                      "The agent takes this ticket by itself once each of them is merged or resolved. To help, get "
-                      "them merged or closed; to start it without them, remove the link."])
+                      "The agent takes this ticket by itself once each of them is merged by the agent's task, moved "
+                      "on from code review, or resolved. To start it without them, remove the link."])
 
 
 def comments_section(comments: list[Comment]) -> str:

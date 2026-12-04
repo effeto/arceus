@@ -10,11 +10,16 @@ it). What is read and decided:
   feature X. Never the ticket itself or one of its own parents: a feature that depends on its own subtask does not
   hold that subtask. Each once, its own first, in the tracker's order.
 - **When one is ready.** The tracker counts it as resolved; or the agent's task for it is done (its merge requests
-  merged, it ended with nothing to change, a research answered); or, for a ticket the agent had no task of its own
-  for, a feature it built through subtasks: at least one of its subtasks has an agent task, every such task is done
-  or its subtask resolved, and no open subtask still waits in the agent's queue. A feature in testing after its
-  Development subtask was merged is ready: its code is in. A task of people's merge requests the runner only reviewed
-  is no agent's work.
+  merged, it ended with nothing to change, a research answered); or it has passed code review: its history shows it
+  in the code review state, and it is now in a state other than in progress or code review (people move a ticket on
+  once its merge requests are merged: to testing, to a stage, whatever the board calls it; a ticket sent back to work
+  has not passed); or, for a ticket the agent had no task of its own for, a feature it built through
+  subtasks: at least one of its subtasks has an agent task, every such task is done, its subtask resolved or past
+  code review, and no open subtask still waits in the agent's queue. A feature in testing after its Development
+  subtask was merged is ready: its code is in. A task of people's merge requests the runner only reviewed is no
+  agent's work, but its ticket passes code review like any other. A ticket people moved past code review counts as
+  merged whatever the runner's task for it says: the task is stopped when people move the ticket on before the merge
+  (review.py), and the runner does not follow its merge requests after that.
 - **The agent's queue** is the tickets queued for it (accepted_untaken) but those the runner let go for good on their
   turn (Delivery.let_go: no longer queued, the tag's author no longer allowed, the ticket gone): such a one is not
   "queued for the agent" any more, though its decision stays on record, and is judged like any other ticket.
@@ -42,10 +47,11 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from arceus_runner.db import ACTIVE_STATES, Task, TaskStore, TriggerDecision, Waiting
+from arceus_runner.config import TrackerStates
+from arceus_runner.db import ACTIVE_STATES, Task, TaskStore, TriggerDecision
 from arceus_runner.events import EventLog
 from arceus_runner.http import BadRequest, NotFound
-from arceus_runner.integrations import Dependency, IssueDetails, IssueTracker, key_part
+from arceus_runner.integrations import Dependency, IssueDetails, IssueTracker, Waiting, key_part
 from arceus_runner.texts import waiting_comment
 
 DEPTH = 5  # parents read up the chain at most (a subtask of a feature of an epic has two)
@@ -59,7 +65,7 @@ TASK_WHY = {
     "needs_input": "the agent is waiting for an answer",
     "security_hold": "held for a security reviewer",
     "failed": "the agent failed it",
-    "stopped": "stopped before it was merged",
+    "stopped": "the agent's task was stopped",
 }
 # The marker of the runner's comment on a waiting ticket: the queueing's tag event, then the keys of the tickets it
 # named first (each key_part, `:` between them).
@@ -84,11 +90,12 @@ class Dependencies:
     """Whom a queued ticket waits for, from what the tracker says and the runner's own tasks, and the comment that
     tells the ticket so."""
 
-    def __init__(self, tracker: IssueTracker, store: TaskStore, events: EventLog, bot: str):
+    def __init__(self, tracker: IssueTracker, store: TaskStore, events: EventLog, bot: str, states: TrackerStates):
         self.tracker = tracker
         self.store = store
         self.events = events
         self.bot = bot  # the tracker login the runner writes as: its own comments are found by it
+        self.states = states  # the tracker's names of the states a task moves through: code review and before it
         # Issue key → the tracker's refusal of its comment last said (task_waiting_comment_refused): said once while
         # the same refusal lasts.
         self._refused: dict[str, str] = {}
@@ -126,36 +133,66 @@ class Dependencies:
         return list(out.values())
 
     def _not_ready(self, d: Dependency, via: str, queued: set[str]) -> Waiting | None:
-        """Why `d` is not ready, or None when it is. The tracker is read only for a ticket the agent had no task of
-        its own for and that is not in its queue: whether the agent built it through its subtasks."""
+        """Why `d` is not ready, or None when it is. The tracker is not read for a ticket the agent is working on or
+        that waits in its queue: neither can have passed code review."""
         if d.closed:
             return None
         task = self.store.task(d.key)
-        if _agents(task):
-            return None if task.state == "done" else Waiting(d.key, _why(task), via)
-        if d.key in queued:
+        if _agents(task) and task.state == "done":
+            return None
+        if _agents(task) and task.state in ACTIVE_STATES:
+            return Waiting(d.key, WORKING, via)
+        if not _agents(task) and d.key in queued:
             return Waiting(d.key, QUEUED, via)
         try:
             issue = self.tracker.issue(d.key)
         except NotFound:
             return None  # gone: nothing to wait for
+        if self._past_review(issue):
+            return None
+        if _agents(task):
+            return Waiting(d.key, _why(task), via)
         why = self._subtasks(issue, queued)
         return None if why is None else Waiting(d.key, why, via)
 
+    def _past_review(self, issue: IssueDetails) -> bool:
+        """Whether people moved the ticket on from code review: it is in a state other than in progress and code
+        review now, and its history shows it in code review. The history is read only for a ticket in such a state. A
+        tracker that does not read the history (was_in_state) says no: the ticket is ready once resolved. A history
+        the tracker answers 404 for, of a ticket it has just given, is not known: a refusal (BadRequest), so the
+        ticket is not taken now rather than taken on a guess."""
+        s = self.states
+        was_in_state = getattr(self.tracker, "was_in_state", None)
+        if not issue.state or issue.state in (s.in_progress, s.code_review) or not callable(was_in_state):
+            return False
+        try:
+            return was_in_state(issue.db_id, s.code_review)
+        except NotFound as e:
+            raise BadRequest(e.service, f"the history of {issue.key} is not found", e.status) from e
+
     def _subtasks(self, issue: IssueDetails, queued: set[str]) -> str | None:
         """None when the agent built the ticket through its subtasks: one of them at least has an agent task, every
-        such task is done or its subtask resolved, and no open subtask waits in the agent's queue. Else why not, by
-        the first that is not. A resolved subtask is done whatever became of the agent's task on it: people finished
-        it."""
+        such task is done, its subtask resolved or past code review, and no open subtask waits in the agent's queue.
+        Else why not, by the first that is not. A resolved subtask, or one people moved on from code review, is done
+        whatever became of the agent's task on it: people finished it or merged it. A subtask that is gone is left
+        out."""
         built = False
         for sub in issue.subtasks:
             if not sub.closed and sub.key in queued:
                 return f"its subtask {sub.key}: {QUEUED}"
             task = self.store.task(sub.key)
-            if _agents(task):
-                if task.state != "done" and not sub.closed:
+            if not _agents(task):
+                continue
+            if task.state != "done" and not sub.closed:
+                if task.state in ACTIVE_STATES:
+                    return f"its subtask {sub.key}: {WORKING}"
+                try:
+                    found = self.tracker.issue(sub.key)
+                except NotFound:
+                    continue
+                if not self._past_review(found):
                     return f"its subtask {sub.key}: {_why(task)}"
-                built = True
+            built = True
         return None if built else NOT_THE_AGENTS
 
     def tell(self, details: IssueDetails, author: str, tag_event: str, waiting: tuple[Waiting, ...]) -> None:

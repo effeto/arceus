@@ -42,6 +42,9 @@ class FakeYouTrack:
         # source: Depend "is required for" the target, Subtask "parent for" it. Each issue's `links` is built from
         # them when it is read; see depend() and subtask().
         self.links: list[tuple[str, str, str]] = []
+        # Changes of the issues' custom fields, oldest first, as /activitiesPage lists them for CustomFieldCategory:
+        # a move of the State by the API or by move() is one.
+        self.field_history: dict[str, list[dict]] = {}
 
     def attach(self, db_id: str, author: str, name: str, data: bytes, comment_id: str | None = None, *,
                mime: str = "", size: int | None = None, **extra) -> str:
@@ -61,6 +64,16 @@ class FakeYouTrack:
         for i in self.issues:  # as YouTrack does: a new comment is a change of the issue
             if i["id"] == db_id:
                 i["updated"] = self.clock
+
+    def move(self, db_id: str, state: str) -> None:
+        """A person moves the issue to `state`: its State now, and a change in its history."""
+        self.issue_fields.setdefault(db_id, {})["State"] = {"name": state}
+        self._moved(db_id, state)
+
+    def _moved(self, db_id: str, state: str) -> None:
+        self.clock += 1
+        self.field_history.setdefault(db_id, []).append(
+            {"id": f"f-{self.clock}", "field": {"presentation": "State", "id": "57-3"}, "added": [{"name": state}]})
 
     def depend(self, n: int, m: int) -> None:
         """ACME-n depends on ACME-m: m is required for n (Depend, m -> n)."""
@@ -117,6 +130,8 @@ class FakeYouTrack:
                         return json_response(self.state_rules[f["value"]["name"]], 400)
                 for f in json.loads(request.content)["customFields"]:
                     self.issue_fields.setdefault(db_id, {})[f["name"]] = f["value"]
+                    if f["name"] == "State":
+                        self._moved(db_id, f["value"]["name"])
                 return json_response({"id": db_id})
             if rest == ["comments"] and method == "GET":
                 return json_response(self._page(self.comments.get(db_id, []), request))
@@ -255,6 +270,8 @@ class FakeYouTrack:
         if path.startswith("/api/issues/") and path.endswith("/activitiesPage"):
             db_id = path.split("/")[3]
             acts = self.activities.get(db_id)
+            if acts is not None and request.url.params.get("categories") == "CustomFieldCategory":
+                acts = self.field_history.get(db_id, [])
             if acts is None:
                 return json_response({"error": "not found"}, 404)
             top = int(request.url.params.get("$top", 42))

@@ -178,10 +178,19 @@ class YouTrack:
 
     def tag_activities(self, issue_id: str) -> Iterator[dict]:
         """All tag changes of an issue, oldest first, following the cursor to the end."""
-        fields = "afterCursor,hasAfter,activities(id,timestamp,author(login),added(name),removed(name))"
+        return self._activities(issue_id, "TagsCategory", "id,timestamp,author(login),added(name),removed(name)")
+
+    def field_activities(self, issue_id: str) -> Iterator[dict]:
+        """All changes of an issue's custom fields, oldest first, each with the field's name (`presentation`) and the
+        values it added."""
+        return self._activities(issue_id, "CustomFieldCategory", "id,field(presentation),added(name)")
+
+    def _activities(self, issue_id: str, category: str, fields: str) -> Iterator[dict]:
+        """The issue's history of one category, oldest first, following the cursor to the end."""
+        fields = f"afterCursor,hasAfter,activities({fields})"
         cursor: str | None = None
         while True:
-            params = {"categories": "TagsCategory", "fields": fields, "$top": PAGE}
+            params = {"categories": category, "fields": fields, "$top": PAGE}
             if cursor:
                 params["cursor"] = cursor
             page = self.c.get_json(f"/api/issues/{quote(issue_id)}/activitiesPage", params)
@@ -371,6 +380,12 @@ class YouTrackTracker:
         i = self.api.issue(key)
         return IssueDetails(i.db_id, i.key, i.summary, i.description, (i.fields.get(self.cfg.state_field) or [""])[0],
                             i.writers, i.parent, i.resolved, depends_on=i.depends_on, subtasks=i.subtasks)
+
+    def was_in_state(self, db_id: str, state: str) -> bool:
+        """Whether the issue's history shows it moved into `state` at some time (State changes, any author)."""
+        return any((a.get("field") or {}).get("presentation") == self.cfg.state_field
+                   and any(isinstance(v, dict) and v.get("name") == state for v in a.get("added") or [])
+                   for a in self.api.field_activities(db_id))
 
     def tags(self, db_id: str) -> set[str]:
         return self.api.issue_tags(db_id)

@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from arceus_runner.integrations import Waiting
 from arceus_runner.schema import MIGRATIONS
 
 # Runner task states. Active ones hold the agent; the rest (needs_input, code_review, security_hold, failed, done,
@@ -67,15 +68,6 @@ class TriggerDecision:
     announced: bool
     # Its values of the queue's fields, as accepted_untaken() ordered it by: (field, the value's name or "" when empty).
     order: tuple[tuple[str, str], ...] = ()
-
-
-@dataclass(frozen=True)
-class Waiting:
-    """A ticket a queued one waits for (dependencies.py), why it is not ready yet in words a person understands, and
-    the ticket whose link it is: the key of one of its parents, empty when the link is on the ticket itself."""
-    key: str
-    why: str
-    via: str = ""
 
 
 # runner_state's key for the queue's fields as the tracker last gave them (TaskStore.set_queue_order).
