@@ -1510,7 +1510,8 @@ def test_a_follow_up_accepted_with_notes_for_a_person_shows_them_with_the_answer
     later(w)
     later(w)
     if own_answer:
-        answer(w, {"thread": "T1", "changed": False, "text": "A parser would be more code for one fixed format."})
+        answer(w, {"thread": "T1", "changed": False,
+                   "text": "A parser would be more code for one fixed format. " + "Details. " * 1000})
     w.set_engine(lambda s: s["tasks"]["ACME-1"].update(
         state="done", attempt_live=False, outcome={"result": "succeeded_research", "summary": "Kept as it is"},
         receipt={"review": "passed", "accepted_with_notes": True, "review_why": OUTSIDE_WHY, "repos": []}))
@@ -1519,7 +1520,8 @@ def test_a_follow_up_accepted_with_notes_for_a_person_shows_them_with_the_answer
     [reply] = bot_replies(w, d)
     own = "A parser would be more code for one fixed format." if own_answer else "Kept as it is"
     assert own in reply and reply.count(OUTSIDE_ITEM) == 1 and reply.index(own) < reply.index(OUTSIDE_ITEM)
-    assert reply.count("**Left for a person to decide.**") == 1
+    text = re.sub(r"\s*<!-- arceus:[^>]*-->\s*$", "", reply)   # the runner's marker on its reply
+    assert text.count("**Left for a person to decide.**") == 1 and len(text) <= 8000 and text.endswith(OUTSIDE_ITEM)
     [note] = [c["text"] for c in w.yt.comments["2-1"] if "did not change the code" in c["text"]]
     assert "Kept as it is" in note and note.count("**Left for a person to decide.**") == 1
     assert note.count(OUTSIDE_ITEM) == 1

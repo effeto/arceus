@@ -67,6 +67,7 @@ TRACE_JOBS = 3
 TRACE_CHARS = 2500
 NOTE_CHARS = 2000    # one note of a thread, as the agent sees it
 THREAD_CHARS = 8000  # one thread: its first note and the latest ones, the middle left out
+REPLY_CHARS = 8000   # one reply in a thread: the agent's answer is cut to this
 OPEN_THREADS_CHARS = 60000
 MIN_OPEN_THREAD_CHARS = 1500
 OPEN_THREADS_TITLE = "Open discussions on the merge requests"
@@ -909,8 +910,8 @@ class ReviewLoop:
             self.events.emit("reply_skipped", task_id=task.task_id, batch=batch.id, detail=line)
         return {key: found[label] for key, label in labels.items() if label in found}
 
-    def _answer_threads(self, task: Task, batch, body) -> None:
-        """One reply in each thread of the round: `body(answer or None, repo)` says what it is."""
+    def _answer_threads(self, task: Task, batch, body, tail: str = "") -> None:
+        """One reply in each thread of the round: `body(answer or None, repo)` says what it is, with `tail` below it."""
         mrs = {m.repo: m for m in self.store.task_mrs(task.task_id)}
         answers = self._answers(task, batch)
         delivered: dict[tuple[str, str], bool] = {}  # thread -> its one reply is there
@@ -925,8 +926,9 @@ class ReviewLoop:
             if s.replied:
                 delivered[key] = True
                 continue
-            delivered[key] = self._reply_once(task, s, mrs[s.repo],
-                                              replies.unattributed(body(answers.get(key), s.repo))[:8000])
+            # A reply is cut to REPLY_CHARS; `tail` (the objections a person settles) is kept whole after the cut.
+            text = replies.unattributed(body(answers.get(key), s.repo))[:REPLY_CHARS - len(tail)] + tail
+            delivered[key] = self._reply_once(task, s, mrs[s.repo], text)
 
     def after_publish(self, task: Task, published: dict[str, str]) -> None:
         """Answer in each thread of the last round: the agent's answer, and the commit if it changed code."""
@@ -952,11 +954,10 @@ class ReviewLoop:
         batch = self.store.last_sent_batch(task.task_id)
         head = "The agent looked into this and did not change the code:"
         why = replies.unattributed(summary).strip() or "no explanation given"
-        tail = f"\n\n{outside}" if outside else ""
         if batch:
             # A thread gets the explanation whole too: a merge request note holds far more than any summary.
-            self._answer_threads(task, batch,
-                                 lambda answer, repo: (answer.text if answer else f"{head} {why}") + tail)
+            self._answer_threads(task, batch, lambda answer, repo: answer.text if answer else f"{head} {why}",
+                                 tail=f"\n\n{outside}" if outside else "")
             if not batch.ci_only:
                 task = self._count(task, batch.id, "answer")
         visuals = self.d.publisher.refresh_media(task)
