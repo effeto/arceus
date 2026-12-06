@@ -945,18 +945,22 @@ class ReviewLoop:
 
         self._answer_threads(task, batch, body)
 
-    def answered_without_changes(self, task: Task, summary: str) -> None:
-        """The agent decided nothing had to change: its answers go to the threads, the task stays in Code Review."""
+    def answered_without_changes(self, task: Task, summary: str, outside: str = "") -> None:
+        """The agent decided nothing had to change: its answers go to the threads, the task stays in Code Review.
+        `outside`: the objections only a person can settle that its answer was accepted with (Delivery.outside_said),
+        put once below whatever each thread and the ticket get."""
         batch = self.store.last_sent_batch(task.task_id)
         head = "The agent looked into this and did not change the code:"
         why = replies.unattributed(summary).strip() or "no explanation given"
+        tail = f"\n\n{outside}" if outside else ""
         if batch:
             # A thread gets the explanation whole too: a merge request note holds far more than any summary.
-            self._answer_threads(task, batch, lambda answer, repo: answer.text if answer else f"{head} {why}")
+            self._answer_threads(task, batch,
+                                 lambda answer, repo: (answer.text if answer else f"{head} {why}") + tail)
             if not batch.ci_only:
                 task = self._count(task, batch.id, "answer")
         visuals = self.d.publisher.refresh_media(task)
-        self.d.post_whole(task, f"nochange:{batch.id if batch else 'none'}", head, why, visuals=visuals)
+        self.d.post_whole(task, f"nochange:{batch.id if batch else 'none'}", head, why, foot=outside, visuals=visuals)
         self.d.tracker.set_state(task.issue_db_id, self.cfg.tracker.states.code_review)
         self.store.update_task(task.task_id, state="code_review", reason=None)
         self.events.emit("review_answered", task_id=task.task_id, changed=False)

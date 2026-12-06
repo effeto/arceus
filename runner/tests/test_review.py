@@ -1500,22 +1500,29 @@ def test_an_unusable_answer_file_falls_back_to_the_summary(w):
     assert len(w.events_named("reply_skipped")) == 2
 
 
-def test_a_follow_up_accepted_with_notes_for_a_person_shows_them_with_the_answer(w):
-    """Bulava 1.20.12: the answer to a round passed its review with objections no edit of it can meet; they go with it."""
+@pytest.mark.parametrize("own_answer", [False, True])
+def test_a_follow_up_accepted_with_notes_for_a_person_shows_them_with_the_answer(w, own_answer):
+    """Bulava 1.20.12: the answer to a round passed its review with objections no edit of it can meet; they go with it,
+    once, below the thread's own answer when the agent wrote one and below the summary when it did not."""
     from .test_research import OUTSIDE_ITEM, OUTSIDE_WHY
     published(w)
     d = w.gl.note(1, "reviewer", f"{BOT} why?")
     later(w)
     later(w)
+    if own_answer:
+        answer(w, {"thread": "T1", "changed": False, "text": "A parser would be more code for one fixed format."})
     w.set_engine(lambda s: s["tasks"]["ACME-1"].update(
         state="done", attempt_live=False, outcome={"result": "succeeded_research", "summary": "Kept as it is"},
         receipt={"review": "passed", "accepted_with_notes": True, "review_why": OUTSIDE_WHY, "repos": []}))
     w.tick()
     assert w.store.task("ACME-1").state == "code_review"
     [reply] = bot_replies(w, d)
-    assert "Kept as it is" in reply and OUTSIDE_ITEM in reply
+    own = "A parser would be more code for one fixed format." if own_answer else "Kept as it is"
+    assert own in reply and reply.count(OUTSIDE_ITEM) == 1 and reply.index(own) < reply.index(OUTSIDE_ITEM)
+    assert reply.count("**Left for a person to decide.**") == 1
     [note] = [c["text"] for c in w.yt.comments["2-1"] if "did not change the code" in c["text"]]
-    assert "Kept as it is" in note and "**Left for a person to decide.**" in note and OUTSIDE_ITEM in note
+    assert "Kept as it is" in note and note.count("**Left for a person to decide.**") == 1
+    assert note.count(OUTSIDE_ITEM) == 1
 
 
 def test_an_answer_cannot_forge_the_runners_reply_marker(tmp_path):

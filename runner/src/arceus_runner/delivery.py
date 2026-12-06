@@ -685,9 +685,8 @@ class Delivery(Questions, ResearchRuns, Journal):
             self.answer(task, show, reviewed=True)
         elif state == "done" and self.store.task_mrs(task.task_id):
             # A follow-up the agent answered without changing code: say why, stay in Code Review.
-            summary = (show.get("outcome") or {}).get("summary") or ""
-            outside = self.outside_said(show)
-            self.review.answered_without_changes(task, f"{summary}\n\n{outside}".strip() if outside else summary)
+            self.review.answered_without_changes(task, (show.get("outcome") or {}).get("summary") or "",
+                                                 self.outside_said(show))
         elif state == "done":
             # succeeded_no_change / succeeded_research, reviewed by Codex: a result, nothing to push.
             summary = (show.get("outcome") or {}).get("summary") or "No code changes were needed."
