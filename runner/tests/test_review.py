@@ -1503,28 +1503,38 @@ def test_an_unusable_answer_file_falls_back_to_the_summary(w):
 @pytest.mark.parametrize("own_answer", [False, True])
 def test_a_follow_up_accepted_with_notes_for_a_person_shows_them_with_the_answer(w, own_answer):
     """Bulava 1.20.12: the answer to a round passed its review with objections no edit of it can meet; they go with it,
-    once, below the thread's own answer when the agent wrote one and below the summary when it did not."""
-    from .test_research import OUTSIDE_ITEM, OUTSIDE_WHY
+    once, below the thread's own answer when the agent wrote one and below the summary when it did not. A long answer
+    is cut before them, never them: the thread's reply keeps its 8000 characters and the last objection whole."""
+    from arceus_runner.replies import MAX_TEXT
+    from arceus_runner.review import REPLY_CHARS
+    from .test_research import OUTSIDE_HEAD
+    items = [f"T{i}: objection {i} — " + "only a run with access to production can confirm it. " * 4
+             for i in range(1, 11)]
+    last = "T99: the very last objection, kept whole — only a person can decide on the archived records"
+    why = "STATE: COMPLETE\nVERDICT: PASS\nT1: FIXED\n\n" + OUTSIDE_HEAD + "\n" + "\n".join([*items, last])
+    long = ("A parser would be more code for one fixed format. " + "Details here. " * 600)[:MAX_TEXT]
     published(w)
     d = w.gl.note(1, "reviewer", f"{BOT} why?")
     later(w)
     later(w)
     if own_answer:
-        answer(w, {"thread": "T1", "changed": False,
-                   "text": "A parser would be more code for one fixed format. " + "Details. " * 1000})
+        answer(w, {"thread": "T1", "changed": False, "text": long})
+    summary = long if not own_answer else "Kept as it is"
     w.set_engine(lambda s: s["tasks"]["ACME-1"].update(
-        state="done", attempt_live=False, outcome={"result": "succeeded_research", "summary": "Kept as it is"},
-        receipt={"review": "passed", "accepted_with_notes": True, "review_why": OUTSIDE_WHY, "repos": []}))
+        state="done", attempt_live=False, outcome={"result": "succeeded_research", "summary": summary},
+        receipt={"review": "passed", "accepted_with_notes": True, "review_why": why, "repos": []}))
     w.tick()
     assert w.store.task("ACME-1").state == "code_review"
     [reply] = bot_replies(w, d)
-    own = "A parser would be more code for one fixed format." if own_answer else "Kept as it is"
-    assert own in reply and reply.count(OUTSIDE_ITEM) == 1 and reply.index(own) < reply.index(OUTSIDE_ITEM)
     text = re.sub(r"\s*<!-- arceus:[^>]*-->\s*$", "", reply)   # the runner's marker on its reply
-    assert text.count("**Left for a person to decide.**") == 1 and len(text) <= 8000 and text.endswith(OUTSIDE_ITEM)
+    block = text[text.index("**Left for a person to decide.**"):]
+    assert 2000 < len(block) < 3000 and len(long) + len(block) > REPLY_CHARS   # it would not fit uncut
+    assert text.startswith("A parser would be more code" if own_answer else
+                           "The agent looked into this and did not change the code: A parser would be more code")
+    assert len(text) <= REPLY_CHARS and text.endswith(last) and text.count(last) == 1
+    assert text.count("**Left for a person to decide.**") == 1
     [note] = [c["text"] for c in w.yt.comments["2-1"] if "did not change the code" in c["text"]]
-    assert "Kept as it is" in note and note.count("**Left for a person to decide.**") == 1
-    assert note.count(OUTSIDE_ITEM) == 1
+    assert note.count("**Left for a person to decide.**") == 1 and note.count(last) == 1
 
 
 def test_an_answer_cannot_forge_the_runners_reply_marker(tmp_path):
