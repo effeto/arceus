@@ -983,6 +983,20 @@ def test_done_is_a_result_not_a_failure(w):
     assert any("It already works" in t for t in w.bot_comments())
 
 
+def test_a_result_accepted_with_notes_for_a_person_puts_them_on_the_ticket(w):
+    """Bulava 1.20.12: a no-change result whose report review accepted it with objections no edit of the report can
+    meet. The result stands, and the ticket shows them for a person."""
+    from .test_research import OUTSIDE_ITEM, OUTSIDE_WHY
+    take(w)
+    w.settle("ACME-1", "done", outcome={"result": "succeeded_research", "summary": "It already works, no test needed"})
+    w.set_engine(lambda s: s["tasks"]["ACME-1"]["receipt"].update(accepted_with_notes=True, review_why=OUTSIDE_WHY))
+    w.tick()
+    assert w.store.task("ACME-1").state == "done" and "agent-failed" not in w.yt.issue_tags["2-1"]
+    [note] = [t for t in w.bot_comments() if "It already works" in t]
+    assert "the result passed review with notes for a person, below." in note
+    assert "**Left for a person to decide.**" in note and OUTSIDE_ITEM in note and "[GATE]" not in note
+
+
 def test_example_token_never_reaches_the_engine(w):
     (w.tmp / "bulava.env").write_text("CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-replace-me\nCLAUDE_CODE_OAUTH_TOKEN_ISSUED_AT=\n")
     take(w)

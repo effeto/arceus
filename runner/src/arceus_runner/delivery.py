@@ -49,15 +49,21 @@ from arceus_runner.publish import Publisher
 from arceus_runner.workspace import AgentContext, Workspace
 from arceus_runner.texts import (
     CONTINUE,
+    OUTSIDE_LEAD,
+    OUTSIDE_UNREAD,
     START_REFUSED,
+    accepted_outside,
     comments_section,
     log_hint,
+    outside_notes,
     parent_section,
     parse_ts,
     piece_kind,
     research_brief,
     review_findings,
+    review_said,
     review_stop,
+    run_report,
     short_text,
     slugify,
     ticket_media_text,
@@ -679,13 +685,17 @@ class Delivery(Questions, ResearchRuns, Journal):
             self.answer(task, show, reviewed=True)
         elif state == "done" and self.store.task_mrs(task.task_id):
             # A follow-up the agent answered without changing code: say why, stay in Code Review.
-            self.review.answered_without_changes(task, (show.get("outcome") or {}).get("summary") or "")
+            summary = (show.get("outcome") or {}).get("summary") or ""
+            outside = self.outside_said(show)
+            self.review.answered_without_changes(task, f"{summary}\n\n{outside}".strip() if outside else summary)
         elif state == "done":
             # succeeded_no_change / succeeded_research, reviewed by Codex: a result, nothing to push.
             summary = (show.get("outcome") or {}).get("summary") or "No code changes were needed."
+            outside = self.outside_said(show)
             self.post_whole(task, f"done:{len(attempts)}",
-                            "Arceus finished without code changes; the result passed review.", summary,
-                            visuals=self.publisher.task_media(task))
+                            "Arceus finished without code changes; the result passed review"
+                            + (" with notes for a person, below." if outside else "."),
+                            summary, foot=outside, visuals=self.publisher.task_media(task))
             self.store.update_task(task.task_id, state="done", reason="no code changes")
             self.events.emit("task_done", task_id=task.task_id)
         elif state in ("needs_input", "blocked"):
@@ -851,17 +861,8 @@ class Delivery(Questions, ResearchRuns, Journal):
         return all(r.get("clean") and r.get("base_sha") and r.get("reviewed_sha") == r.get("base_sha") for r in repos)
 
     def _run_report(self, receipt: dict, attempts: list[dict], name: str) -> str:
-        """A file the review gate wrote for this attempt (`runs/<run_id>/reports/<name>`), or nothing. It is read only
-        for the run of the receipt, and only when that is the last attempt's: an earlier attempt's file never stands
-        for this one."""
-        run_id = str(receipt.get("run_id") or "")
-        last = (attempts[-1].get("run_id") if attempts else None) or run_id
-        if not run_id or run_id != last or "/" in run_id or run_id.startswith("."):
-            return ""
-        try:
-            return (self.cfg.paths.bulava_state / "runs" / run_id / "reports" / name).read_text(errors="replace")
-        except OSError:
-            return ""
+        """A file the review gate wrote for this attempt (texts.run_report), or nothing."""
+        return run_report(self.cfg.paths.bulava_state, receipt, attempts, name)
 
     def _gate_note(self, receipt: dict, attempts: list[dict]) -> str:
         """The review gate's notes for this attempt (`blocked.md`), or nothing."""
@@ -874,11 +875,23 @@ class Delivery(Questions, ResearchRuns, Journal):
         said = receipt.get("review_why") or ""
         if GATE_MOVED in said or GATE_UNREADABLE.search(said):
             return said
-        try:
-            full = json.loads(self._run_report(receipt, attempts, "review.json") or "{}").get("findings")
-        except (ValueError, AttributeError):
-            return said
-        return full if isinstance(full, str) and full.startswith(said[:200]) else said
+        return review_said(self.cfg.paths.bulava_state, receipt, attempts)
+
+    def outside_of(self, show: dict) -> str:
+        """The objections only a person can settle that a result was accepted with (texts.outside_notes), or nothing
+        for any other result. They are Codex's words about the agent's report: cleaned like the agent's own, cut when
+        long, and said to be unreadable when the gate's list cannot be found."""
+        receipt = show.get("receipt") or {}
+        full = self._gate_said(receipt, show.get("attempts") or [])
+        if not accepted_outside(receipt, full, at_limit=False):  # a ticket is sent without --report-at-limit
+            return ""
+        notes = re.sub(r"\[arceus:", "[arceus :", short_text(outside_notes(full), 3000))
+        return self.events.redact(notes) if notes else OUTSIDE_UNREAD
+
+    def outside_said(self, show: dict) -> str:
+        """What a result accepted with objections only a person can settle puts on the ticket beside it, or nothing."""
+        notes = self.outside_of(show)
+        return f"**Left for a person to decide.** {OUTSIDE_LEAD}\n\n{notes}" if notes else ""
 
     @staticmethod
     def _spelled_option(task: Task, text: str) -> str:

@@ -41,7 +41,17 @@ case "${1:-}" in
     valid_id "${2:-}"
     as_user test -f "$WORKSPACE/artifacts/$2.md" || exit 3
     as_user cat -- "$WORKSPACE/artifacts/$2.md" ;;
+  review)
+    # The whole findings of the task's last review (its receipt keeps the first 4000 bytes): the run is the one the
+    # task's own receipt names, and only when it is its last attempt's, so no other run's review can be read here.
+    valid_id "${2:-}"
+    show="$(as_engine night-shift task show --task-id "$2" --json)"
+    rid="$(jq -r '.receipt.run_id // empty' <<<"$show")"
+    last="$(jq -r '(.attempts // [])[-1].run_id // empty' <<<"$show")"
+    [[ "$rid" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$ ]] && { [ -z "$last" ] || [ "$last" = "$rid" ]; } || exit 3
+    as_engine bash -c 'f="${SUPERVISOR_STATE_DIR:-$HOME/.claude/supervisor}/runs/$1/reports/review.json"
+                       [ -f "$f" ] || exit 3; jq -r ".findings // empty" "$f"' _ "$rid" ;;
   status)
     as_engine night-shift doctor --server --json "$WORKSPACE" ;;
-  *) echo "usage: fa-ticket-engine sync|dispatch <id> <task> <dir>|show <id>|artifact <id>|status" >&2; exit 2 ;;
+  *) echo "usage: fa-ticket-engine sync|dispatch <id> <task> <dir>|show <id>|artifact <id>|review <id>|status" >&2; exit 2 ;;
 esac

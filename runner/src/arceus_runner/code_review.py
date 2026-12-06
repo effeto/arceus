@@ -34,7 +34,8 @@ people wrote:
   change, no blocker, what people see looked at or unchanged, and no finding of fit while the ticket has fix
   rounds left), the code host's CI passed on the reviewed
   commit (`require_green_ci`), the MR still points at that commit and the same target, the ticket is
-  still in Code Review with the text the review read, and the feature is still on. The approver account
+  still in Code Review with the text the review read, the engine's Codex accepted the reviewer's closing
+  report without objections only a person can settle (OUTSIDE_REASON), and the feature is still on. The approver account
   then approves exactly that commit, and the MR gets a note that the review found nothing that has to
   change before merge. When a changed file matches `attention_paths` (the security boundary, secrets) or the
   reviewer named something a person has to decide (its prompt, point 3), it is approved all the
@@ -118,6 +119,10 @@ REPORT_RETURNED = (
     "## Codex's objections\n\n")
 _REPORT_FAIL = re.compile(r"^\s*VERDICT:\s*FAIL\b", re.MULTILINE)
 UNSEEN = "it changes what people see, and the reviewer could not look at it"
+# Codex accepted the closing report with objections no edit of it can meet (texts.outside_notes): nothing is approved
+# on it, and the objections are the reason.
+OUTSIDE_REASON = ("its closing report was accepted with objections only a person can settle (a new run, an "
+                  "access the review did not have, or something already done to be undone): ")
 # How the runner judges a verdict. A final review stands for its commits only under the rules it was judged by: after
 # a change of them (2: tests that failed before the change no longer stop it; 3: each repository's build and tests are
 # judged by its own review_agent.repos; 5: a change people see is not approved unseen, and "fit" findings go back to
@@ -779,7 +784,11 @@ class ReviewAgent(ReviewTexts, MergeWatch):
             fatal.append(f"the review run did not finish as it should ({show.get('state')}"
                          + (f", {show['state_reason']}" if show.get("state_reason") else "") + ")")
         problems = [*fatal, *problems]
+        # Codex accepted the closing report with objections no edit of it could meet: the verdict stands, but no MR
+        # is approved on it, and the objections go to people beside it.
+        outside = self.d.outside_of(show) if show and show.get("state") == "done" else ""
         verdict = {"mrs": found, "summary": summary, "problems": problems, "fatal": fatal,
+                   **({"outside": outside} if outside else {}),
                    "engine": (show or {}).get("state"), "settled_at": self.d.now().isoformat()}
         row = self.store.update_review(row.id, state="restoring", verdict=json.dumps(verdict))
         self.events.emit("review_finished", task_id=row.task_id, review=row.id, engine_state=verdict["engine"],
@@ -978,7 +987,8 @@ class ReviewAgent(ReviewTexts, MergeWatch):
         can_wait = self.d.now() - settled < self.rc.timeout
         mrs = []
         for m in snap["mrs"]:
-            one = self._decide_mr(task, snap, m, found.get(m["label"]), fatal, ticket, changed, can_wait)
+            one = self._decide_mr(task, snap, m, found.get(m["label"]), fatal, ticket, changed, can_wait,
+                                  verdict.get("outside") or "")
             if one is None:
                 return None  # decided on a later tick
             mrs.append(one)
@@ -989,7 +999,7 @@ class ReviewAgent(ReviewTexts, MergeWatch):
                 "problems": verdict.get("problems") or [], "stale": changed or ""}
 
     def _decide_mr(self, task: Task, snap: dict, m: dict, v: dict | None, fatal: list, ticket: str, changed: str | None,
-                   can_wait: bool) -> dict | None:
+                   can_wait: bool, outside: str = "") -> dict | None:
         """One MR of _decide: what the review found in it and whether it may be approved. None: CI jobs that count
         for it still run on the reviewed commit, so the whole review is decided on a later tick."""
         st = self.host.mr_status(m["project_id"], m["iid"])
@@ -1099,6 +1109,8 @@ class ReviewAgent(ReviewTexts, MergeWatch):
             # newer word may rule out; a person asks for the review again.
             kind = "unverified"
             reasons.append(changed)
+        if outside and kind != "closed":
+            reasons.append(OUTSIDE_REASON + outside)
         moved = bool(st.sha) and st.sha != m["sha"]
         retargeted = bool(st.target) and st.target != m["target"]
         if moved:

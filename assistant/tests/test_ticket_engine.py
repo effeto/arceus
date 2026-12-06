@@ -45,6 +45,7 @@ class FakeBridge:
         self.busy = 0
         self.tasks: dict[str, dict] = {}
         self.artifacts: dict[str, str] = {}
+        self.reviews: dict[str, str] = {}   # `review <id>`: the task's last review whole
         self.texts: dict[str, str] = {}
         self.briefs: dict[str, str] = {}
         self.files: dict[str, dict[str, bytes]] = {}
@@ -77,6 +78,9 @@ class FakeBridge:
         if args[0] == "artifact":
             a = self.artifacts.get(args[1])
             return out(0, a) if a else out(3)
+        if args[0] == "review":
+            r = self.reviews.get(args[1])
+            return out(0, r) if r else out(3)
         return out(2)
 
     def finish(self, tid, review="passed", why="", state=None, write=True):
@@ -270,6 +274,56 @@ def test_codex_objections_are_shown_under_the_ticket(tmp_path, monkeypatch):
         assert got.state == "draft" and got.checked == "notes"
         assert got.review_notes == "1. “There is no banner now” — production not checked."
         assert got.summary == "Webinar banner at the top of the learner dashboard"
+
+
+OUTSIDE = ("STATE: COMPLETE\nVERDICT: PASS\nT1: FIXED\nT2: OUTSIDE — only production shows it\n\n"
+           "[GATE] Прийнято із зауваженнями, які правкою звіту не виконати (потрібен новий прогін, доступ або "
+           "скасування вже зробленої дії) — вирішує директор:\nT2: “There is no banner now” — only production shows it")
+
+
+def test_a_ticket_accepted_with_notes_for_a_person_shows_them_under_it(tmp_path, monkeypatch):
+    """Bulava 1.20.12: the check accepted the text with objections no edit of it can meet. They are notes to weigh."""
+    bridge = FakeBridge()
+    client, s = chat(tmp_path, monkeypatch, bridge)
+    with client:
+        app, cid, d = proposed(client, s)
+        app.ticket_step()
+        tid = f"fa-{cid[:12]}-{d.id}"
+        bridge.finish(tid, review="passed", why=OUTSIDE)
+        bridge.tasks[tid]["receipt"]["accepted_with_notes"] = True
+        app.ticket_step()
+        got = app.store.draft(d.id)
+        assert got.state == "draft" and got.checked == "notes"
+        assert got.review_notes == "T2: “There is no banner now” — only production shows it"
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_notes_past_the_receipt_s_cut_are_read_from_the_whole_review(tmp_path, monkeypatch, whole):
+    """The receipt keeps the review's first 4000 bytes, and the gate's list is at its end. The whole review is read
+    through the bridge; when it cannot be, no half of a note is shown, only that there are notes."""
+    from arceus_runner.texts import OUTSIDE_UNREAD
+    head, tail = OUTSIDE.rsplit("\n", 1)
+    first = "T1: “The banner” — " + "x" * 3700 + " — only production shows it"
+    review = head.replace("T1: FIXED\n", "T1: OUTSIDE — production\n") + "\n" + first + "\n" + tail
+    assert len(review.encode()) > 4000 and review.encode().find(tail.encode()) > 4000
+    bridge = FakeBridge()
+    client, s = chat(tmp_path, monkeypatch, bridge)
+    with client:
+        app, cid, d = proposed(client, s)
+        app.ticket_step()
+        tid = f"fa-{cid[:12]}-{d.id}"
+        bridge.finish(tid, review="passed", why=review.encode()[:4000].decode(errors="ignore"))
+        bridge.tasks[tid]["receipt"]["accepted_with_notes"] = True
+        if whole:
+            bridge.reviews[tid] = review
+        app.ticket_step()
+        got = app.store.draft(d.id)
+        assert got.checked == "notes"
+        if whole:
+            assert got.review_notes == f"{first}\n{tail}"
+        else:
+            assert OUTSIDE_UNREAD in got.review_notes and "xxx" not in got.review_notes
+        assert ["review", tid] in bridge.calls
 
 
 def test_when_night_shift_cannot_her_brief_stays_marked_unchecked(tmp_path, monkeypatch):

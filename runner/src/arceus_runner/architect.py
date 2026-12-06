@@ -592,7 +592,7 @@ def run_view(run: AgentRun, host, finished: str | None = None) -> dict:
             "since_run": snap.get("since_run"),
             **{k: result.get(k) for k in ("summary", "reviewed", "skipped", "previous", "findings", "problems",
                                           "fatal", "doubts", "second_opinion", "ledger", "engine_disputed",
-                                          "engine_review")}}
+                                          "engine_outside", "engine_review")}}
 
 
 def index_rows(store: ReviewStore) -> list[dict]:

@@ -23,7 +23,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from arceus_runner.texts import OUTSIDE_LEAD, OUTSIDE_UNREAD, accepted_outside, outside_notes
+
 Runner = Callable[..., subprocess.CompletedProcess]
+REVIEW_WHY_BYTES = 4000  # what the engine's receipt keeps of a review (`review_why`)
 log = logging.getLogger("assistant.ticket_engine")
 
 SETTLED = ("done", "waiting_review", "needs_input", "blocked", "failed")
@@ -139,6 +142,16 @@ class TicketEngine:
         got = self.result(task_id, task)
         return (got.summary + "\n\n" + got.description).strip(), got.checked, got.notes
 
+    def _review_whole(self, task_id: str, said: str) -> str:
+        """The task's last review whole (`fa-ticket-engine review`), when it begins as the receipt's cut of it does;
+        else the cut. When the cut may have lost the end and the whole cannot be read, the cut ends short of the
+        gate's list rather than with half of it."""
+        r = self._call("review", task_id)
+        full = (r.stdout or "").strip() if r.returncode == 0 else ""
+        if full.startswith(said.strip()[:200]) and len(full) >= len(said.strip()):
+            return full
+        return said if len(said.encode()) < REVIEW_WHY_BYTES - 100 else ""
+
     def result(self, task_id: str, task: dict) -> Prepared:
         """A settled task as a ticket. Raises when there is nothing the person can use."""
         receipt = task.get("receipt") or {}
@@ -149,9 +162,16 @@ class TicketEngine:
         if not text:
             raise EngineError(f"the ticket was not finished in time: {why_words(task)}")
         summary, description = split_ticket(text)
+        why = receipt.get("review_why") or ""
+        if accepted_outside(receipt, why, at_limit=False):  # sent without --report-at-limit
+            # Accepted with objections no edit of the text can meet (it would take a new run, an access or undoing
+            # something): they are for the person to weigh, like any review's notes. The gate lists them at the end
+            # of the review, past the receipt's 4000 bytes when it is long: the whole review is read for them.
+            notes = outside_notes(self._review_whole(task_id, why))
+            return Prepared(summary, description, "notes", notes or f"{OUTSIDE_LEAD} {OUTSIDE_UNREAD}")
         if receipt.get("review") == "passed":
             return Prepared(summary, description, "passed")
-        notes = review_notes(receipt.get("review_why") or "")
+        notes = review_notes(why)
         if not notes:
             raise EngineError(f"the ticket was not reviewed in time: {why_words(task)}")
         return Prepared(summary, description, "notes", notes)

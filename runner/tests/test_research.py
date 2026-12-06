@@ -362,3 +362,79 @@ def test_an_answered_ticket_moves_to_the_answered_state_if_there_is_one(tmp_path
         assert w.yt.issue_fields["2-1"]["State"] == {"name": state}
     finally:
         w.close()
+
+
+# Bulava 1.20.12: the report review can accept an answer with objections no edit of it can meet (a new run, an access
+# the agent did not have, something already done undone). The task ends `done`, the receipt `accepted_with_notes`,
+# and the gate lists them under its own heading at the end of the review, for a person.
+OUTSIDE_HEAD = ("[GATE] Прийнято із зауваженнями, які правкою звіту не виконати (потрібен новий прогін, доступ або "
+                "скасування вже зробленої дії) — вирішує директор:")
+OUTSIDE_ITEM = "T2: the numbers come from staging — only a run with access to production can confirm them"
+OUTSIDE_WHY = ("STATE: COMPLETE\nVERDICT: PASS\nT1: FIXED\nT2: OUTSIDE — only a run with access to production can "
+               f"confirm them\n\n{OUTSIDE_HEAD}\n{OUTSIDE_ITEM}")
+
+
+def accepted_with_outside(w: World, why: str = OUTSIDE_WHY, run_id: str = "run-7") -> None:
+    w.settle("ACME-1", "done", outcome={"result": "succeeded_research", "summary": "Missing index"})
+
+    def fn(s):
+        t = s["tasks"]["ACME-1"]
+        t["receipt"].update(accepted_with_notes=True, review_why=why, run_id=run_id)
+        t["attempts"][-1]["run_id"] = run_id
+    w.set_engine(fn)
+
+
+def test_the_gate_s_list_for_a_person_is_read_from_the_end_of_the_review():
+    from arceus_runner.texts import accepted_outside, outside_notes
+    assert outside_notes(OUTSIDE_WHY) == OUTSIDE_ITEM
+    assert outside_notes("STATE: COMPLETE\nVERDICT: PASS\nT1: FIXED") == ""
+    at_limit = ("STATE: COMPLETE\nVERDICT: FAIL\n1. [acceptance_failure] a claim without a source\n\n[GATE] Зауваження, "
+                "які правкою звіту не виконати (потрібен новий прогін, доступ або скасування вже зробленої дії) — вирішує "
+                f"директор:\n{OUTSIDE_ITEM}")
+    assert outside_notes(at_limit) == OUTSIDE_ITEM
+    receipt = {"review": "passed", "accepted_with_notes": True}
+    assert accepted_outside(receipt, OUTSIDE_WHY) and not accepted_outside(receipt, at_limit)
+    # A task sent without --report-at-limit is accepted with notes only this way, even with the heading cut off.
+    assert accepted_outside(receipt, "STATE: COMPLETE\nVERDICT: FAIL\n1. cut", at_limit=False)
+    assert not accepted_outside({"review": "passed"}, OUTSIDE_WHY)
+
+
+def test_an_answer_accepted_with_notes_for_a_person_puts_them_beside_it(w):
+    ask(w)
+    write_answer(w, "It is the missing index.")
+    accepted_with_outside(w)
+    w.tick()
+    assert w.store.task("ACME-1").state == "done"
+    nothing_published(w)
+    [note] = [t for t in w.bot_comments() if "[arceus:answer:1:1]" in t]
+    assert note.startswith("Arceus looked into this ticket and changed no code; the answer passed review with notes "
+                           "for a person, below.")
+    assert "It is the missing index." in note and "**Left for a person to decide.**" in note and OUTSIDE_ITEM in note
+    assert note.index("It is the missing index.") < note.index(OUTSIDE_ITEM) < note.index("/continue")
+    assert "[GATE]" not in note and "VERDICT" not in note and not re.search(r"Codex|Claude|Bulava", note)
+    w.tick()  # over: nothing is posted again
+    assert len([t for t in w.bot_comments() if "[arceus:answer:" in t]) == 1
+
+
+def test_notes_for_a_person_past_the_receipt_s_cut_are_read_from_the_attempt_s_review(w):
+    long = "STATE: COMPLETE\nVERDICT: PASS\n" + "\n".join(f"T{i}: FIXED" for i in range(1, 900))
+    whole = f"{long}\n\n{OUTSIDE_HEAD}\n{OUTSIDE_ITEM}"
+    ask(w)
+    write_answer(w, "It is the missing index.")
+    accepted_with_outside(w, why=whole.encode()[:4000].decode())
+    reports = w.cfg.paths.bulava_state / "runs" / "run-7" / "reports"
+    reports.mkdir(parents=True)
+    (reports / "review.json").write_text(json.dumps({"findings": whole}))
+    w.tick()
+    [note] = [t for t in w.bot_comments() if "[arceus:answer:1:1]" in t]
+    assert OUTSIDE_ITEM in note and "T899: FIXED" not in note
+
+
+def test_notes_for_a_person_that_cannot_be_read_are_said_to_exist(w):
+    from arceus_runner.texts import OUTSIDE_UNREAD
+    ask(w)
+    write_answer(w, "It is the missing index.")
+    accepted_with_outside(w, why="STATE: COMPLETE\nVERDICT: PASS\nT1: FIXED")  # the list cut off, no review.json
+    w.tick()
+    [note] = [t for t in w.bot_comments() if "[arceus:answer:1:1]" in t]
+    assert "**Left for a person to decide.**" in note and OUTSIDE_UNREAD in note

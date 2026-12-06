@@ -213,6 +213,24 @@ def test_a_ready_merge_request_is_approved_with_a_note_and_the_workspace_is_put_
     assert not [t for t in public if re.search(r"Codex|Claude|Bulava", t)]
 
 
+def test_a_closing_report_accepted_with_notes_for_a_person_is_never_approved(w):
+    """Bulava 1.20.12: Codex accepted the reviewer's closing report with objections no edit of it can meet. The
+    verdict stands, but nothing is approved on it, and the objections go to people as the reason."""
+    from .test_research import OUTSIDE_ITEM, OUTSIDE_WHY
+    publish(w)
+    ask(w)
+    write_verdict(w)
+    finish(w, receipt={"result": "succeeded_research", "review": "passed", "accepted_with_notes": True,
+                       "review_why": OUTSIDE_WHY, "repos": []})
+    assert approve_calls(w) == [] and w.gl.mrs[0].get("approved_by") in (None, [])
+    assert w.store.review(RID).outcome == "ready"
+    [note] = review_notes(w)
+    assert "not approved" in note and "accepted with objections only a person can settle" in note and OUTSIDE_ITEM in note
+    [summary] = [t for t in w.bot_comments() if "code review of the merge requests" in t]
+    assert "not approved" in summary
+    assert not [t for t in (note, summary) if re.search(r"Codex|Claude|Bulava|\[GATE\]", t)]
+
+
 def test_an_approval_is_taken_back_once_the_mr_moves_past_the_reviewed_commit(w):
     # Staging, STG-45: GitLab kept the approval after the author's conflict fix was pushed on top.
     sha = publish(w)

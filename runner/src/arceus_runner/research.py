@@ -30,9 +30,13 @@ class ResearchRuns:
         if not text:
             self._no_answer(task, show, run, why)
             return
-        head = ("Arceus looked into this ticket and changed no code; the answer passed review." if reviewed else
+        outside = self.outside_said(show) if reviewed else ""
+        head = ("Arceus looked into this ticket and changed no code; the answer passed review with notes for a "
+                "person, below." if outside else
+                "Arceus looked into this ticket and changed no code; the answer passed review." if reviewed else
                 "Arceus looked into this ticket and changed no code.")
-        foot = [f"For a follow-up question, reply with a comment that starts with `{CONTINUE}`, followed by the "
+        foot = [*([outside] if outside else []),
+                f"For a follow-up question, reply with a comment that starts with `{CONTINUE}`, followed by the "
                 "question."]
         unpublished = self._research_commits(task, show)
         if unpublished:

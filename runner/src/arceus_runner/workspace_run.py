@@ -46,7 +46,8 @@ from pathlib import Path
 from arceus_runner.code_review import ReviewAgent
 from arceus_runner.config import Config
 from arceus_runner.db import AgentRun, ReviewStore, Task
-from arceus_runner.texts import ProjectNotesError, project_notes
+from arceus_runner.texts import (OUTSIDE_UNREAD, ProjectNotesError, accepted_outside, outside_notes, project_notes,
+                                  review_said)
 from arceus_runner.engine import ReportReview
 from arceus_runner.gitops import HOME_BRANCH, GitError, restore_workspace
 from arceus_runner.http import encodable
@@ -1036,7 +1037,8 @@ class WorkspaceRun:
         notes = [n for n in rv.get("notes") or [] if n["part"] != name]  # a part read again: only its latest review
         mine = self._engine_notes(show)
         if mine:
-            notes.append({"part": name, "text": mine["engine_review"]})
+            notes.append({"part": name, "text": mine["engine_review"],
+                          **({"outside": True} if mine.get("engine_outside") else {})})
         rv = {"part": k, "again": again, "sent": False, "parts": parts, "notes": notes, "digests": digests,
               "rechecked": rechecked}
         self._send_part(self._set_review_state(run, rv))
@@ -1101,7 +1103,8 @@ class WorkspaceRun:
             notes = [n for n in notes if n["part"] != again]
             digests[again] = self._digest(run, again)
         if mine:
-            notes.append({"part": current, "text": mine["engine_review"]})
+            notes.append({"part": current, "text": mine["engine_review"],
+                          **({"outside": True} if mine.get("engine_outside") else {})})
         read = parts[:k] if last_read or again else parts[:k - 1]
         gaps = [f"{n} was not reviewed before the run ended" for n in [*parts, *[n for n in now if n not in parts]]
                 if n not in read]
@@ -1114,7 +1117,9 @@ class WorkspaceRun:
             return {}
         text = "\n\n".join([*(f"{n['part']}:\n{n['text'] or 'The review did not say what it objected to.'}"
                                for n in notes), *gaps])
-        return {"engine_disputed": True, "engine_review": text}
+        # Accepted as a whole only when every part was, each with objections only a person can settle.
+        outside = bool(notes) and not gaps and all(n.get("outside") for n in notes)
+        return {"engine_disputed": True, "engine_review": text, **({"engine_outside": True} if outside else {})}
 
     def _settled(self, run: AgentRun, show: dict | None, problem: str | None = None) -> None:
         """The run is over (or never took place): keep what it found, then review it or put the workspace back."""
@@ -1300,14 +1305,16 @@ class WorkspaceRun:
 
     @staticmethod
     def _disputed(show: dict) -> bool:
-        """The engine's Codex read the agent's report and still objected at its round limit (engine/SERVER.md: a
-        `succeeded_research` is reviewed by Codex). A task sent with REPORT_CRITERIA (`--report-at-limit accept`)
-        then ends `done` with `review: passed`, `accepted_with_notes` and the notes in `review_why`; one sent
-        without, or to an engine older than 1.20, ends `failed`, needs-user, with the review's `VERDICT: FAIL`.
-        Either way the report is whole and changed nothing; what is disputed is how some of it is put. That is no
-        reason to throw away everything the run found, nor to show it as accepted: the objections go into the
-        report beside it. Any other `needs-user` (an unreadable verdict, a review that passed but left something
-        for a person, a question) is not this."""
+        """The engine's Codex read the agent's report and left objections to it (engine/SERVER.md: a
+        `succeeded_research` is reviewed by Codex): still objecting at its round limit, or accepting it with objections
+        no edit of the report can meet, for a person to settle (texts.outside_notes, `engine_outside`). A task sent with
+        REPORT_CRITERIA (`--report-at-limit accept`) then ends `done` with `review: passed`, `accepted_with_notes` and
+        the notes in `review_why`; one still objected to at the limit and sent without, or to an engine older than
+        1.20, ends `failed`, needs-user, with the review's `VERDICT: FAIL`. Either way the report is whole and changed
+        nothing; what is open is how some of it is put or what only a person can do. That is no reason to throw away
+        everything the run found, nor to show it as accepted without them: the objections go into the report beside
+        it. Any other `needs-user` (an unreadable verdict, a review that passed but left something for a person, a
+        question) is not this."""
         receipt = show.get("receipt") or {}
         if receipt.get("result") != "succeeded_research" or receipt.get("commits"):
             return False
@@ -1327,7 +1334,13 @@ class WorkspaceRun:
         cut short and with anything secret-looking taken out."""
         if not self._disputed(show):
             return {}
-        why = str((show.get("receipt") or {}).get("review_why") or "")
+        receipt = show.get("receipt") or {}
+        why = review_said(self.cfg.paths.bulava_state, receipt, show.get("attempts") or [])
+        if accepted_outside(receipt, why):
+            # Accepted, with objections only a person can settle (`engine_outside`): those alone are shown.
+            notes = outside_notes(why).replace("**", "") or OUTSIDE_UNREAD
+            return {"engine_disputed": True, "engine_outside": True,
+                    "engine_review": self.events.redact(clean_text(notes, 4000))}
         # Markdown bold the report pages would show as literal asterisks.
         why = why.split("VERDICT: FAIL", 1)[-1].replace("**", "").strip()
         return {"engine_disputed": True, "engine_review": self.events.redact(clean_text(why, 4000))}

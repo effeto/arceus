@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo
 
 from arceus_runner import qa_report
 from arceus_runner.qa_report import _page, _took, _when, e, rich
+from arceus_runner.texts import OUTSIDE_LEAD
 
 HEADS = {"clean": "Nothing to raise", "partial": "Nothing to raise in what was read; some changes were not read",
          "found": None, "unchanged": None, "unfinished": "Did not finish", "stopped": "Stopped"}
@@ -287,9 +288,14 @@ def run_body(view: dict, ledger: dict[int, dict], project: str, tz: ZoneInfo, fo
     if view.get("engine_disputed") or view.get("engine_review"):
         objections = (f'<p class="objections">{rich(view["engine_review"])}</p>' if view.get("engine_review")
                       else '<p class="objections">The review did not say what it objected to.</p>')
-        body.append('<div class="alert note"><p><strong>The agent\'s report as a whole did not pass review.</strong> '
-                    "The objections it did not settle are below; each finding has its own second check:</p>"
-                    + objections + "</div>")
+        if view.get("engine_outside"):
+            body.append('<div class="alert note"><p><strong>The agent\'s report was accepted with notes for a '
+                        f"person.</strong> {e(OUTSIDE_LEAD)} Each finding has its own second check:</p>"
+                        + objections + "</div>")
+        else:
+            body.append('<div class="alert note"><p><strong>The agent\'s report as a whole did not pass review.'
+                        "</strong> The objections it did not settle are below; each finding has its own second check:"
+                        "</p>" + objections + "</div>")
     doubts = view.get("doubts") or []
     if doubts:
         body.append('<div class="alert note"><p><strong>Not a clean result:</strong></p><ul>'

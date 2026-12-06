@@ -352,6 +352,25 @@ def test_a_report_codex_disputed_at_the_gate_keeps_its_findings_for_the_second_o
     assert "Codex" not in page
 
 
+def test_a_report_accepted_with_notes_for_a_person_shows_them_and_says_it_was_accepted(w, codex):
+    """Bulava 1.20.12: the closing review accepted the report with objections no edit of it can meet."""
+    from .test_research import OUTSIDE_ITEM, OUTSIDE_WHY
+    push(w, "acme-platform", {"billing/pay.py": CODE})
+    queue(w)
+    report(w)
+    codex.answer([{"finding": 1, "verdict": "confirmed", "reason": "As written."}])
+    w.set_engine(lambda s: s["tasks"][RID].update(state="done", attempt_live=False, receipt={
+        "result": "succeeded_research", "review": "passed", "accepted_with_notes": True, "commits": [],
+        "review_why": OUTSIDE_WHY}))
+    w.tick()
+    assert w.store.run(RID).outcome == "found"
+    r = result(w)
+    assert r["engine_outside"] is True and r["engine_review"] == OUTSIDE_ITEM
+    page = (w.cfg.architect.reports / "1" / "report.html").read_text()
+    assert "accepted with notes for a person" in page and OUTSIDE_ITEM in page and "did not pass" not in page
+    assert "Codex" not in page and "[GATE]" not in page
+
+
 def test_needs_user_for_any_other_reason_is_still_an_unfinished_run(w, codex):
     push(w, "acme-platform", {"billing/pay.py": CODE})
     queue(w)

@@ -604,6 +604,22 @@ def test_a_run_that_did_not_finish_or_whose_report_did_not_pass_its_review_sends
     assert result(w, "secops-2")["sending"]["why"] == "the run did not finish"
 
 
+def test_a_report_accepted_with_notes_for_a_person_says_so_and_sends_nothing(make):
+    from .test_research import OUTSIDE_ITEM, OUTSIDE_WHY
+    w = make(post=True)
+    two_advisories(w)
+    queue(w)
+    report(w)
+    finish(w, receipt={"result": "succeeded_research", "review": "passed", "accepted_with_notes": True,
+                       "commits": [], "review_why": OUTSIDE_WHY})
+    assert w.register.sent == []
+    got = result(w)
+    assert got["engine_outside"] is True and got["engine_review"] == OUTSIDE_ITEM
+    assert got["sending"]["why"] == "its closing review accepted the report with objections only a person can settle"
+    shown = page(w)
+    assert "accepted with notes for a person" in shown and "did not pass" not in shown and "VERDICT" not in shown
+
+
 def test_a_report_longer_than_its_closing_review_reads_sends_nothing(make):
     # The review reads the first 60 000 characters: a verdict past them was never reviewed, however the review ended.
     w = make(post=True)

@@ -1500,6 +1500,24 @@ def test_an_unusable_answer_file_falls_back_to_the_summary(w):
     assert len(w.events_named("reply_skipped")) == 2
 
 
+def test_a_follow_up_accepted_with_notes_for_a_person_shows_them_with_the_answer(w):
+    """Bulava 1.20.12: the answer to a round passed its review with objections no edit of it can meet; they go with it."""
+    from .test_research import OUTSIDE_ITEM, OUTSIDE_WHY
+    published(w)
+    d = w.gl.note(1, "reviewer", f"{BOT} why?")
+    later(w)
+    later(w)
+    w.set_engine(lambda s: s["tasks"]["ACME-1"].update(
+        state="done", attempt_live=False, outcome={"result": "succeeded_research", "summary": "Kept as it is"},
+        receipt={"review": "passed", "accepted_with_notes": True, "review_why": OUTSIDE_WHY, "repos": []}))
+    w.tick()
+    assert w.store.task("ACME-1").state == "code_review"
+    [reply] = bot_replies(w, d)
+    assert "Kept as it is" in reply and OUTSIDE_ITEM in reply
+    [note] = [c["text"] for c in w.yt.comments["2-1"] if "did not change the code" in c["text"]]
+    assert "Kept as it is" in note and "**Left for a person to decide.**" in note and OUTSIDE_ITEM in note
+
+
 def test_an_answer_cannot_forge_the_runners_reply_marker(tmp_path):
     from arceus_runner.replies import load
     f = tmp_path / "r.json"

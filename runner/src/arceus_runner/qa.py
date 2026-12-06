@@ -444,16 +444,19 @@ def outcome_of(found: dict, problems: list[str], fatal: list[str], stopped: bool
     "passed" only for a run that finished, found nothing, read whole, and checked at least one thing that worked
     with nothing it could not check or skipped; a run that checked some and could not check or skipped others is
     "partial". What could not be checked, what was skipped, a check or a case marked as a problem with no finding to say what,
-    or a report the runner could not read whole is never "No problems found", and neither is a report that did not
-    pass its closing review (`engine_disputed`: what it found is kept, the objections are shown beside it). A disputed
-    report that names no check that was done, or that could not be read whole, did not finish, findings or not."""
+    or a report the runner could not read whole is never "No problems found", and neither is a report its closing review
+    left objections on (`engine_disputed`: what it found is kept, the objections are shown beside it), whether it did
+    not pass or was accepted with objections only a person can settle (`engine_outside`). A report that did not pass and
+    names no check that was done, or that could not be read whole, did not finish, findings or not."""
     if stopped:
         return "stopped", []
     if fatal:
         return "unfinished", []
-    if found.get("engine_disputed") and not (found.get("blocked") and not found.get("findings")):
+    if found.get("engine_disputed") and not found.get("engine_outside") \
+            and not (found.get("blocked") and not found.get("findings")):
         # The engine ended it as finished only because the closing review objected; the report itself has to show
-        # that testing took place. Its findings are kept either way.
+        # that testing took place. Its findings are kept either way. A report the review accepted, with objections
+        # only a person can settle, is judged like any other.
         if not any(t["result"] in ("ok", "problem") for t in found.get("tested") or []):
             return "unfinished", ["the report did not pass its closing review, and it names no check that was done"]
         if problems:
@@ -477,6 +480,9 @@ def outcome_of(found: dict, problems: list[str], fatal: list[str], stopped: bool
         return "unfinished", ["every check was skipped: nothing was tested"]
     if "blocked" in results or "skipped" in results:
         return "partial", []
+    if found.get("engine_outside"):
+        return "partial", ["the report was accepted with objections only a person can settle, so finding nothing is "
+                           "not a clean result: see them"]
     if found.get("engine_disputed"):
         return "partial", ["the report as a whole did not pass its closing review, so finding nothing is not a "
                            "clean result: see the objections"]
@@ -583,7 +589,7 @@ class QaAgent(WorkspaceRun):
                   json.loads(run.snapshot or "{}"), self.d.host)
         return {**super().view(run, finished), "scenario": scenario_name(self.store, run),
                 **{k: result.get(k) for k in ("summary", "blocked", "tested", "findings", "notes",
-                                          "engine_disputed", "engine_review")}}
+                                          "engine_disputed", "engine_outside", "engine_review")}}
 
     def _render(self, view: dict) -> str:
         return qa_report.render_run(view, self.cfg.project, self.cfg.schedule.tz)
@@ -771,6 +777,7 @@ def index_rows(store: ReviewStore, reports: Path) -> list[dict]:
                      "stop_requested": bool(run.stop_requested),
                      "findings": len(result.get("findings") or []),
                      "disputed": bool(result.get("engine_disputed")),
+                     "outside": bool(result.get("engine_outside")),
                      "summary": clip_sentences(result.get("summary") or "", 300),
                      "has_report": run.state == "done" and (reports / str(run.n) / "report.html").is_file()})
     return rows

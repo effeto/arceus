@@ -4,6 +4,7 @@ Nothing here keeps state or calls a service; delivery.py and the agents put thes
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from collections.abc import Sequence
@@ -279,6 +280,58 @@ def review_stop(note: str) -> str:
     if not parts:
         parts = [unattributed("\n".join(loose) or "\n".join(ln for _, _, said in members for ln in said)).strip()]
     return "\n\n".join(p for p in parts if p).strip()
+
+
+# A report review's objections that no edit of the report can meet (it takes a new run, an access the run did not have,
+# or undoing something already done): the review gate keeps them for a person and appends them, under one of these
+# headings, at the end of the review's findings (engine/hooks/review-gate.sh, since Bulava 1.20.12). The first heading
+# is the report's acceptance with them (`done`, `accepted_with_notes`); the other one comes after objections a report
+# still failed on at its round limit. tests/test_real_gate.py fails when an engine update changes them.
+GATE_OUTSIDE_ACCEPTED = "[GATE] Прийнято із зауваженнями"
+_GATE_OUTSIDE = re.compile(r"^\[GATE\] [^\n]*правкою звіту не виконати[^\n]*$", re.M)
+OUTSIDE_LEAD = ("The review accepted it, but left objections that no change to it can meet: they need a new run, an "
+                "access the agent did not have, or something already done to be undone. A person decides on them.")
+OUTSIDE_UNREAD = "Their text could not be read on the server."
+
+
+def run_report(state: Path, receipt: dict, attempts: list[dict], name: str) -> str:
+    """A file the review gate wrote for an attempt (`<bulava_state>/runs/<run_id>/reports/<name>`), or nothing. It is
+    read only for the run of the receipt, and only when that is the last attempt's: an earlier attempt's file never
+    stands for this one."""
+    run_id = str(receipt.get("run_id") or "")
+    last = (attempts[-1].get("run_id") if attempts else None) or run_id
+    if not run_id or run_id != last or "/" in run_id or run_id.startswith("."):
+        return ""
+    try:
+        return (state / "runs" / run_id / "reports" / name).read_text(errors="replace")
+    except OSError:
+        return ""
+
+
+def review_said(state: Path, receipt: dict, attempts: list[dict]) -> str:
+    """The review's findings whole: the receipt's `review_why` is their first 4000 bytes, and the gate puts its own lines
+    at their end, so the attempt's `review.json` is read when it begins the same. Else `review_why` as it is."""
+    said = receipt.get("review_why") or ""
+    try:
+        full = json.loads(run_report(state, receipt, attempts, "review.json") or "{}").get("findings")
+    except (ValueError, AttributeError):
+        return said
+    return full if isinstance(full, str) and full.startswith(said[:200]) else said
+
+
+def outside_notes(review: str) -> str:
+    """The objections a report review left for a person, one per line as the gate lists them, or nothing."""
+    heads = list(_GATE_OUTSIDE.finditer(review))
+    return review[heads[-1].end():].strip() if heads else ""
+
+
+def accepted_outside(receipt: dict, review: str, at_limit: bool = True) -> bool:
+    """Whether the run's report passed its review with objections only a person can settle: what the review read is
+    accepted, and those objections go beside it. `at_limit`: the task was sent with `--report-at-limit accept`, so a
+    report still failing at its limit is accepted with notes too, and only the gate's heading tells the two apart;
+    without it, the receipt's `accepted_with_notes` alone says so, even when the heading was cut off."""
+    return (receipt.get("review") == "passed" and receipt.get("accepted_with_notes") is True
+            and (GATE_OUTSIDE_ACCEPTED in review or not at_limit))
 
 
 _FINDING = re.compile(r"^\s*(?:\d+[.)]|[A-Z]\d+:)\s+(.*\S)\s*$")

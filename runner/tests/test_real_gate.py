@@ -913,3 +913,41 @@ def test_a_runner_stopped_right_after_its_first_mr_publishes_each_repository_onc
     assert len([t for t in w.bot_comments() if "[arceus:mr:" in t]) == 1
     w.tick()
     assert w.store.task("ACME-2").state == "dispatched"           # taken once ACME-1 let the workspace go
+
+
+@pytest.fixture
+def research(tmp_path, secrets):
+    """ACME-1 taken as a research ticket by the real engine, and the hands to play its agent."""
+    gen = _world(tmp_path, secrets)
+    w = next(gen)
+    db_id = w.yt.add_issue(1, ("a1", "j.doe", "+agent"))
+    w.yt.issue_tags[db_id].add("agent-research")
+    w.tick()
+    assert w.store.task("ACME-1").state == "dispatched", w.events_named("task_failed")
+    yield w, Agent(w, tmp_path)
+    next(gen, None)
+
+
+def test_an_answer_accepted_with_an_objection_no_edit_can_meet_shows_it_for_a_person(research):
+    """Bulava 1.20.12: Codex tags an objection to the answer [outside_report] (it takes a run with an access the agent
+    did not have). The gate accepts the answer with it, and the ticket shows the answer and the objection beside it."""
+    from arceus_runner.texts import GATE_OUTSIDE_ACCEPTED
+    w, a = research
+    task = w.store.task("ACME-1")
+    answer = w.runner.delivery.answer_file(task, w.runner.delivery.research_run(task))
+    answer.parent.mkdir(parents=True, exist_ok=True)
+    answer.write_text("Login waits on `sessions.lookup`, a full table scan on staging.")
+    a.codex("FAIL", "1. [outside_report] the timings come from staging; only a run with access to production can "
+                    "confirm them REACH: ordinary")
+    a.declare("succeeded_research", f"The answer is in {answer}")
+    assert a.stop() is None
+    show = settled(w, a, "done")
+    receipt = show["receipt"]
+    assert receipt["review"] == "passed" and receipt["accepted_with_notes"] is True
+    assert GATE_OUTSIDE_ACCEPTED in receipt["review_why"]
+    assert w.store.task("ACME-1").state == "done"
+    [note] = [t for t in w.bot_comments() if "[arceus:answer:1:1]" in t]
+    assert "the answer passed review with notes for a person, below." in note and "full table scan" in note
+    assert "**Left for a person to decide.**" in note and "only a run with access to production" in note
+    assert "[GATE]" not in note and "VERDICT" not in note
+    assert w.gl.mrs == []

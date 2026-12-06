@@ -430,6 +430,34 @@ def test_a_report_accepted_with_notes_that_found_nothing_is_never_a_pass(w):
     assert qa_report.DISPUTED_PARTIAL in (w.cfg.qa.reports / "1" / "report.html").read_text()
 
 
+def test_a_report_accepted_with_notes_for_a_person_is_judged_like_any_accepted_report(w):
+    """Bulava 1.20.12: the closing review accepted the report, with objections no edit of it can meet. The engine did
+    not end it only because the review objected, so a report that shows no testing is unfinished for that reason."""
+    from .test_research import OUTSIDE_WHY
+    queue(w)
+    report(w, findings=[], tested=[])
+    accepted_with_notes(w, why=OUTSIDE_WHY)
+    run = w.store.run(RID)
+    assert run.outcome == "unfinished" and run.reason == "the agent did not say what it tested"
+
+
+def test_a_report_accepted_with_notes_for_a_person_that_found_nothing_is_partial(w):
+    """What it found is kept, finding nothing is still not a clean result, and the page says it was accepted with
+    the objections, which it shows."""
+    from .test_research import OUTSIDE_ITEM, OUTSIDE_WHY
+    queue(w)
+    report(w, findings=[], tested=[{"what": "Sign-in as the customer", "result": "ok"}])
+    accepted_with_notes(w, why=OUTSIDE_WHY)
+    run = w.store.run(RID)
+    assert run.outcome == "partial" and "accepted with objections only a person can settle" in run.reason
+    result = json.loads(run.result)
+    assert result["engine_outside"] is True and result["engine_review"] == OUTSIDE_ITEM
+    page = (w.cfg.qa.reports / "1" / "report.html").read_text()
+    assert qa_report.OUTSIDE_PARTIAL in page and "accepted with notes for a person" in page
+    assert "did not pass" not in page and "VERDICT" not in page and "[GATE]" not in page
+    assert qa_report.head_of("partial", 0, disputed=True, outside=True) == qa_report.OUTSIDE_PARTIAL
+
+
 def test_a_report_accepted_with_notes_that_shows_no_testing_stays_unfinished(w):
     queue(w)
     report(w, findings=WHOLE, tested=[])
@@ -528,6 +556,38 @@ def test_objections_on_the_last_part_are_kept_with_its_name(w):
     accepted_with_notes(w, why="STATE: COMPLETE\nVERDICT: FAIL\n1. The second finding has no screenshot.")
     result = json.loads(w.store.run(RID).result)
     assert result["engine_review"] == "findings-2.json:\n1. The second finding has no screenshot."
+
+
+@pytest.mark.parametrize("first_outside,second_outside", [(True, False), (False, True), (True, True)])
+def test_a_report_in_parts_accepted_with_notes_for_a_person_says_so_with_each_part_s_notes(w, first_outside,
+                                                                                         second_outside):
+    """Bulava 1.20.12: a part accepted with objections only a person can settle keeps them, and that it was accepted,
+    when the review moves on to the next part; a part accepted cleanly adds nothing."""
+    from .test_research import OUTSIDE_ITEM, OUTSIDE_WHY
+    queue(w)
+    report_in_parts(w)
+    (accepted_with_notes(w, why=OUTSIDE_WHY) if first_outside else passed(w))
+    assert w.store.run(RID).state == "running"
+    (accepted_with_notes(w, why=OUTSIDE_WHY) if second_outside else passed(w))
+    run = w.store.run(RID)
+    assert (run.state, run.outcome) == ("done", "found")
+    result = json.loads(run.result)
+    assert result["engine_disputed"] is True and result["engine_outside"] is True
+    expected = [f"{n}:\n{OUTSIDE_ITEM}" for n, on in (("findings.json", first_outside),
+                                                      ("findings-2.json", second_outside)) if on]
+    assert result["engine_review"] == "\n\n".join(expected)
+    page = (w.cfg.qa.reports / "1" / "report.html").read_text()
+    assert "accepted with notes for a person" in page and "did not pass" not in page
+
+
+def test_a_report_in_parts_with_one_part_failed_at_its_limit_did_not_pass(w):
+    from .test_research import OUTSIDE_WHY
+    queue(w)
+    report_in_parts(w)
+    accepted_with_notes(w, why=OUTSIDE_WHY)
+    accepted_with_notes(w, why="STATE: COMPLETE\nVERDICT: FAIL\n1. The second finding has no screenshot.")
+    result = json.loads(w.store.run(RID).result)
+    assert result["engine_disputed"] is True and "engine_outside" not in result
 
 
 def test_a_report_in_parts_every_part_passed_is_clean(w):

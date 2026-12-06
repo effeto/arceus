@@ -517,6 +517,19 @@ def test_a_test_run_whose_report_did_not_pass_its_closing_review_is_told_so(b):
     assert "Why: the report did not pass its closing review, and it names no check that was done" in told
 
 
+def test_a_test_run_whose_report_was_accepted_with_notes_for_a_person_is_told_so(b):
+    run = b.store.add_run("qa", "command", "ops", scenario=1)
+    b.store.update_run(run.id, state="done", outcome="partial",
+                       reason="the report was accepted with objections only a person can settle, so finding nothing is "
+                              "not a clean result: see them",
+                       result=json.dumps({"summary": "All good.", "findings": [], "engine_disputed": True,
+                                          "engine_outside": True, "engine_review": "T2: only a run on production"}))
+    b.events.emit("qa_published", task_id=run.id, run=run.n, outcome="partial", findings=0, url="u")
+    [told] = b.flush()
+    assert told.startswith("☑️ Platform test found no problems; its report was accepted with notes for a person: run 1")
+    assert "accepted with objections only a person can settle" in told and "did not pass" not in told
+
+
 
 def test_an_architecture_review_is_told_with_what_is_new_fixed_and_what_codex_thinks(b):
     run = b.store.add_run("arch", "schedule", "schedule", slot="2026-10-25T03:00:00+02:00")

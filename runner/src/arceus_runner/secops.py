@@ -43,6 +43,7 @@ from arceus_runner.http import BadRequest, NotFound, ServiceError, ServicePaused
 from arceus_runner.integrations import Advisory, AdvisoryRegister, Id, RepoAt
 from arceus_runner.qa import ENGINE_READS, PART_BYTES
 from arceus_runner.qa_report import _page, _took, _when, e, rich
+from arceus_runner.texts import OUTSIDE_LEAD
 from arceus_runner.workspace_run import (
     INSTRUCTIONS,
     WorkspaceRun,
@@ -64,6 +65,10 @@ WORDS = ("affected", "fixed", "not_affected", "needs_review")  # a register maps
 ATTENTION = ("affected", "needs_review")
 OUTCOMES = ("clear", "attention", "partial", "none_open", "unfinished", "stopped")
 COMPLETE = ("clear", "attention", "partial")  # read what it was given: its verdicts may be sent
+# Why the verdicts are not clean and not sent, by whether the closing review accepted the report with objections only
+# a person can settle (`engine_outside`) or still objected to it at its limit.
+CLOSING_WORDS = {False: "the report did not pass its closing review",
+                 True: "its closing review accepted the report with objections only a person can settle"}
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_ENTRIES = 1000             # of `checked` and of `verdicts`
 MAX_REFS = 10
@@ -247,7 +252,7 @@ def outcome_of(found: dict, problems: list[str], fatal: list[str], stopped: bool
               *([f"{left_out} advisor{'ies' if left_out != 1 else 'y'} left out before the triage"]
                 if left_out else []),
               *(["part of the agent's report was left out"] if problems else []),
-              *(["the report did not pass its closing review"] if found.get("engine_disputed") else []),
+              *([CLOSING_WORDS[bool(found.get("engine_outside"))]] if found.get("engine_disputed") else []),
               *(["the end of the report was not reviewed"] if found.get("unreviewed_end") else []),
               *(["the notes its closing review read were not the ones the runner wrote (notes.md)"]
                 if found.get("notes_changed") else [])]
@@ -520,7 +525,7 @@ class SecOpsAgent(WorkspaceRun):
 
         why = ("secops.post is off: the verdicts stay in this report" if not snap.get("post") else
                "the run did not finish" if run.outcome not in COMPLETE else
-               "the report did not pass its closing review" if result.get("engine_disputed") else
+               CLOSING_WORDS[bool(result.get("engine_outside"))] if result.get("engine_disputed") else
                "the closing review read notes other than the ones the runner wrote (notes.md), so it may have judged "
                "by rules that are not the project's" if result.get("notes_changed") else
                f"the report is longer than the {ENGINE_READS} bytes its closing review reads, so not all of it was "
@@ -616,7 +621,8 @@ class SecOpsAgent(WorkspaceRun):
                       for a in snap.get("advisories") or []]
 
         return {**super().view(run, finished), "advisories": advisories, "register": snap.get("register"),
-                **{k: result.get(k) for k in ("summary", "sending", "engine_disputed", "engine_review")}}
+                **{k: result.get(k) for k in ("summary", "sending", "engine_disputed", "engine_outside",
+                                              "engine_review")}}
 
     def _render(self, view: dict) -> str:
         return render_run(view, self.cfg.project, self.cfg.schedule.tz)
@@ -704,7 +710,10 @@ def run_body(view: dict, project: str, tz: ZoneInfo) -> tuple[str, str]:
             body.append(f'<div class="{cls}"><p><strong>{title}</strong></p><ul>'
                         + "".join(f"<li>{e(x)}</li>" for x in items) + "</ul></div>")
 
-    if view.get("engine_review"):
+    if view.get("engine_review") and view.get("engine_outside"):
+        body.append('<div class="alert note"><p><strong>The report was accepted with notes for a person.</strong> '
+                    f'{e(OUTSIDE_LEAD)}</p><p class="objections">{rich(view["engine_review"])}</p></div>')
+    elif view.get("engine_review"):
         body.append('<div class="alert note"><p><strong>The report as a whole did not pass its closing review.'
                     f'</strong> These objections were not settled:</p><p class="objections">'
                     f'{rich(view["engine_review"])}</p></div>')

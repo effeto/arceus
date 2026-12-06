@@ -52,7 +52,10 @@ browser ─https─▶ console nginx ─ /assistant/ ─▶ auth_request /_conso
   with the conversation, to the engine as a task (one at a time; the task id is the draft's mark, so a restart never
   makes a second one). A worker writes `artifacts/<task>.md`, checking every claim in the code; Codex reviews it as a
   research result. The ticket then replaces the brief: `checked: passed`, or `notes` with Codex's remaining objections
-  under it. When the engine cannot (no sign-in, Codex away, nothing written, session lost, over `timeout`) her brief
+  under it. Objections Codex accepted the ticket with, because no edit of it can meet them, are `notes` too; the
+  engine's receipt keeps only the first 4000 bytes of a review, so they are read from the whole review
+  (`fa-ticket-engine review <task>`, the run the task's own receipt names), and when that cannot be read the ticket
+  says it has notes rather than showing half of one. When the engine cannot (no sign-in, Codex away, nothing written, session lost, over `timeout`) her brief
   stays, `checked: unchecked`, with the reason. A check given up on (over `timeout`, or its draft dismissed) still
   holds the engine until the engine says it is over or has no such task, so nothing new refreshes the code under it; an
   answer that cannot be read (a failed `show`, an `artifact` that fails to read) is asked again, never taken as one.

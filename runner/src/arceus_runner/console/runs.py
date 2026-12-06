@@ -41,7 +41,7 @@ def dress(rows: list[dict], head_of, kind: str = "") -> list[dict]:
     for r in rows:
         r["state_text"] = OWN_STATE_TEXT.get((kind, r["state"])) or STATE_TEXT.get(r["state"], r["state"])
         # Only the kinds whose rows say so tell head_of the report was disputed (qa.index_rows).
-        extra = {"disputed": True} if r.get("disputed") else {}
+        extra = {"disputed": True, **({"outside": True} if r.get("outside") else {})} if r.get("disputed") else {}
         r["result_text"] = head_of(r.get("outcome"), r.get("findings") or 0, **extra) if r["state"] == "done" else ""
         r["result_class"] = RESULT_CLASS.get(r.get("outcome") or "", "")
     return sorted(rows, key=lambda r: r["n"], reverse=True)

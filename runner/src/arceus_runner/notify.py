@@ -77,6 +77,7 @@ QA_HEADS = {"passed": "✅ Platform test found no problems",
             "stopped": "⏹ Platform test stopped"}
 # A test run that found nothing, but whose report did not pass its closing review (qa.outcome_of: partial).
 QA_DISPUTED_PARTIAL = "☑️ Platform test found no problems, but its report did not pass its closing review"
+QA_OUTSIDE_PARTIAL = "☑️ Platform test found no problems; its report was accepted with notes for a person"
 # A finished architecture review (architect.py).
 ARCH_HEADS = {"clean": "✅ Architecture review found nothing to raise",
               "partial": "☑️ Architecture review found nothing to raise in what it read, but did not read everything",
@@ -344,13 +345,17 @@ class Notifier:
         n = int(r.get("findings") or 0)
         result = json.loads(run.result or "{}")
         disputed = bool(result.get("engine_disputed"))
-        head = (QA_DISPUTED_PARTIAL if run.outcome == "partial" and disputed else
+        outside = disputed and bool(result.get("engine_outside"))
+        head = ((QA_OUTSIDE_PARTIAL if outside else QA_DISPUTED_PARTIAL) if run.outcome == "partial" and disputed else
                 QA_HEADS.get(run.outcome or "", "🧪 Platform test finished").format(n=n, s="s" if n != 1 else ""))
         lines = [f"{head}: run {run.n}{self._scenario_of(run)}."]
         said = (result.get("blocked") if run.outcome == "blocked" else "") or result.get("summary")
         if said:
             lines.append(esc(summary_text(said, 600)))
-        if disputed:
+        if outside:
+            lines.append("⚠️ The report was accepted with objections only a person can settle (a new run, an access "
+                         "the tester did not have, or something already done to be undone): they are in the report.")
+        elif disputed:
             lines.append("⚠️ The report as a whole did not pass its closing review: the objections left unsettled "
                          "are in the report. Read it with them in mind.")
         if run.reason and run.outcome not in ("found", "passed", "partial"):
